@@ -1,5 +1,10 @@
 // Dibujo con PixiJS (WebGL). Lo usan igual el host y los telefonos: todos dibujan
 // el EstadoCliente reconstruido a partir de los snapshots, nunca la simulacion directa.
+//
+// Controles:
+//   - Un dedo / boton izquierdo: segun el modo (mover la camara, excavar o borrar marcas).
+//   - Dos dedos: zoom y desplazamiento, en cualquier modo.
+//   - Rueda del raton: zoom. Boton derecho o central: mover la camara.
 
 import { Application, Container, Graphics, Sprite, Texture, type FederatedPointerEvent } from 'pixi.js';
 import {
@@ -7,6 +12,8 @@ import {
   COLORES_NIDO, tipoDe, marcaDe, indice, dentro,
 } from '../compartido/mapa.ts';
 import { type EstadoCliente, ENT_REINA, EST_EXCAVANDO } from '../compartido/protocolo.ts';
+
+export type Modo = 'mover' | 'excavar' | 'borrar';
 
 const COLOR_TIPO: Record<number, number> = {
   [TIERRA]: 0x7a5532,
@@ -16,6 +23,9 @@ const COLOR_TIPO: Record<number, number> = {
   [NIDO]: 0x4e301c,
   [COMIDA]: 0xd6e26a,
 };
+
+const ZOOM_MIN = 1;
+const ZOOM_MAX = 8;
 
 function mezclar(a: number, b: number, t: number): number {
   const ar = a >> 16, ag = (a >> 8) & 255, ab = a & 255;
@@ -31,10 +41,9 @@ function ruido(i: number): number {
 }
 
 export class Vista {
-  /** Se llama con lotes de celdas cuando el host pinta o borra marcas. */
+  /** Se llama con lotes de celdas cuando el jugador pinta o borra marcas. */
   onMarcar: ((celdas: number[], poner: boolean) => void) | null = null;
-  puedeMarcar = false;
-  modoPoner = true;
+  modo: Modo = 'mover';
 
   private readonly app = new Application();
   private readonly mundo = new Container();
@@ -46,9 +55,19 @@ export class Vista {
   private texObrera!: Texture;
   private texReina!: Texture;
   private readonly sprites = new Map<number, Sprite>();
-  private tam = 8;
   private margenSuperior = 0;
-  private pintando = false;
+  private margenInferior = 0;
+  /** Escala que hace caber el mapa completo; el zoom multiplica sobre ella. */
+  private escalaBase = 8;
+  private zoom = 1;
+  /** Punto del mapa (en celdas) que queda en el centro de la pantalla. */
+  private camX = ANCHO / 2;
+  private camY = ALTO / 2;
+
+  private readonly punteros = new Map<number, { x: number; y: number }>();
+  private arrastre: 'ninguno' | 'pintar' | 'mover' | 'pellizco' = 'ninguno';
+  private ultimo = { x: 0, y: 0 };
+  private pellizco = { dist: 0, cx: 0, cy: 0 };
   private readonly trazo = new Set<number>();
   private pendientes: number[] = [];
 
@@ -59,8 +78,7 @@ export class Vista {
     this.img = this.ctx.createImageData(ANCHO, ALTO);
   }
 
-  async iniciar(contenedor: HTMLElement, margenSuperior: number): Promise<void> {
-    this.margenSuperior = margenSuperior;
+  async iniciar(contenedor: HTMLElement): Promise<void> {
     await this.app.init({
       resizeTo: contenedor,
       background: 0x1b1410,
@@ -69,6 +87,7 @@ export class Vista {
       autoDensity: true,
     });
     contenedor.appendChild(this.app.canvas);
+    this.app.canvas.addEventListener('contextmenu', e => e.preventDefault());
 
     this.texMapa = Texture.from(this.lienzo);
     this.texMapa.source.scaleMode = 'nearest';
@@ -96,6 +115,22 @@ export class Vista {
     this.instalarEntrada();
   }
 
+  /** Espacio que tapan las barras de arriba y abajo; se llama si cambian de alto. */
+  fijarMargenes(arriba: number, abajo: number): void {
+    if (arriba === this.margenSuperior && abajo === this.margenInferior) return;
+    this.margenSuperior = arriba;
+    this.margenInferior = abajo;
+    this.ajustar();
+  }
+
+  /** Centra la camara en una celda con un zoom dado (1 = mapa completo). */
+  centrarEn(x: number, y: number, zoom: number): void {
+    this.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
+    this.camX = x;
+    this.camY = y;
+    this.aplicarCamara();
+  }
+
   /** Dibuja el estado; llamar en cada cuadro. */
   dibujar(estado: EstadoCliente): void {
     if (estado.mapaCompletoSucio) {
@@ -109,7 +144,9 @@ export class Vista {
       this.subirMapa();
     }
 
-    const t = performance.now() / 90;
+    const ahora = performance.now();
+    const a = estado.alfa(ahora);
+    const t = ahora / 90;
     for (const [id, sp] of this.sprites) {
       if (!estado.entidades.has(id)) { sp.destroy(); this.sprites.delete(id); }
     }
@@ -125,12 +162,17 @@ export class Vista {
         this.capaHormigas.addChild(sp);
         this.sprites.set(e.id, sp);
       }
-      sp.position.set(e.x, e.y);
+      // Interpolacion: entre el snapshot anterior y el ultimo, para que se vea fluido a 10 Hz.
+      const x = e.px + (e.x - e.px) * a;
+      const y = e.py + (e.y - e.py) * a;
+      const dx = e.x - e.px;
+      sp.position.set(x, y);
+      if (Math.abs(dx) > 0.01) sp.scale.x = Math.abs(sp.scale.x) * (dx < 0 ? -1 : 1);
       // Excavando: se mueve un poco, para que se note quien trabaja.
       sp.rotation = e.estado === EST_EXCAVANDO ? Math.sin(t + e.id) * 0.4 : 0;
     }
     if (this.pendientes.length && this.onMarcar) {
-      this.onMarcar(this.pendientes, this.modoPoner);
+      this.onMarcar(this.pendientes, this.modo !== 'borrar');
       this.pendientes = [];
     }
   }
@@ -159,50 +201,126 @@ export class Vista {
     this.texMapa.source.update();
   }
 
-  /** Espacio reservado arriba para la barra de estado; se llama si la barra cambia de alto. */
-  fijarMargen(px: number): void {
-    if (px === this.margenSuperior) return;
-    this.margenSuperior = px;
-    this.ajustar();
-  }
+  // ---------- Camara ----------
 
-  /** Ajusta el mapa a la pantalla (el zoom y el arrastre llegan en el Hito 3). */
   private ajustar(): void {
     const w = this.app.screen.width;
-    const h = this.app.screen.height - this.margenSuperior;
-    this.tam = Math.max(1, Math.min(w / ANCHO, h / ALTO));
-    this.mundo.scale.set(this.tam);
-    this.mundo.position.set(
-      Math.round((w - ANCHO * this.tam) / 2),
-      Math.round(this.margenSuperior + (h - ALTO * this.tam) / 2),
-    );
+    const h = this.app.screen.height - this.margenSuperior - this.margenInferior;
+    this.escalaBase = Math.max(1, Math.min(w / ANCHO, h / ALTO));
     this.app.stage.hitArea = this.app.screen;
+    this.aplicarCamara();
   }
+
+  private aplicarCamara(): void {
+    const w = this.app.screen.width;
+    const h = this.app.screen.height - this.margenSuperior - this.margenInferior;
+    const esc = this.escalaBase * this.zoom;
+    // No dejar que el mapa se salga de la pantalla.
+    const medioW = w / 2 / esc, medioH = h / 2 / esc;
+    this.camX = ANCHO <= 2 * medioW ? ANCHO / 2 : Math.min(ANCHO - medioW, Math.max(medioW, this.camX));
+    this.camY = ALTO <= 2 * medioH ? ALTO / 2 : Math.min(ALTO - medioH, Math.max(medioH, this.camY));
+    this.mundo.scale.set(esc);
+    this.mundo.position.set(
+      Math.round(w / 2 - this.camX * esc),
+      Math.round(this.margenSuperior + h / 2 - this.camY * esc),
+    );
+  }
+
+  /** Zoom manteniendo fijo el punto de pantalla (sx, sy). */
+  private zoomEn(factor: number, sx: number, sy: number): void {
+    const antes = this.mundo.toLocal({ x: sx, y: sy });
+    this.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, this.zoom * factor));
+    this.aplicarCamara();
+    const despues = this.mundo.toLocal({ x: sx, y: sy });
+    this.camX += antes.x - despues.x;
+    this.camY += antes.y - despues.y;
+    this.aplicarCamara();
+  }
+
+  private moverPantalla(dx: number, dy: number): void {
+    const esc = this.escalaBase * this.zoom;
+    this.camX -= dx / esc;
+    this.camY -= dy / esc;
+    this.aplicarCamara();
+  }
+
+  // ---------- Entrada ----------
 
   private instalarEntrada(): void {
     const st = this.app.stage;
     st.eventMode = 'static';
-    const celdaDe = (e: FederatedPointerEvent): number => {
-      const p = this.mundo.toLocal(e.global);
+    const celdaDe = (gx: number, gy: number): number => {
+      const p = this.mundo.toLocal({ x: gx, y: gy });
       const x = Math.floor(p.x), y = Math.floor(p.y);
       return dentro(x, y) ? indice(x, y) : -1;
     };
-    const tocar = (e: FederatedPointerEvent): void => {
-      if (!this.pintando) return;
-      const i = celdaDe(e);
+    const pintar = (gx: number, gy: number): void => {
+      const i = celdaDe(gx, gy);
       if (i < 0 || this.trazo.has(i)) return;
       this.trazo.add(i);
       this.pendientes.push(i);
     };
-    st.on('pointerdown', e => {
-      if (!this.puedeMarcar) return;
-      this.pintando = true;
-      this.trazo.clear();
-      tocar(e);
+    const datosPellizco = (): { dist: number; cx: number; cy: number } => {
+      const [a, b] = [...this.punteros.values()];
+      return { dist: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
+    };
+
+    st.on('pointerdown', (e: FederatedPointerEvent) => {
+      this.punteros.set(e.pointerId, { x: e.global.x, y: e.global.y });
+      if (this.punteros.size >= 2) {
+        // Segundo dedo: deja lo que hacia el primero y pasa a zoom.
+        this.arrastre = 'pellizco';
+        this.pellizco = datosPellizco();
+        return;
+      }
+      this.ultimo = { x: e.global.x, y: e.global.y };
+      const botonMover = e.pointerType === 'mouse' && e.button !== 0;
+      if (this.modo === 'mover' || botonMover || !this.onMarcar) {
+        this.arrastre = 'mover';
+      } else {
+        this.arrastre = 'pintar';
+        this.trazo.clear();
+        pintar(e.global.x, e.global.y);
+      }
     });
-    st.on('pointermove', tocar);
-    const fin = (): void => { this.pintando = false; };
+    st.on('pointermove', (e: FederatedPointerEvent) => {
+      if (!this.punteros.has(e.pointerId)) return;
+      this.punteros.set(e.pointerId, { x: e.global.x, y: e.global.y });
+      if (this.arrastre === 'pellizco' && this.punteros.size >= 2) {
+        const p = datosPellizco();
+        if (this.pellizco.dist > 0) this.zoomEn(p.dist / this.pellizco.dist, p.cx, p.cy);
+        this.moverPantalla(p.cx - this.pellizco.cx, p.cy - this.pellizco.cy);
+        this.pellizco = p;
+      } else if (this.arrastre === 'mover') {
+        this.moverPantalla(e.global.x - this.ultimo.x, e.global.y - this.ultimo.y);
+        this.ultimo = { x: e.global.x, y: e.global.y };
+      } else if (this.arrastre === 'pintar') {
+        // Rellenar entre el punto anterior y este, para no dejar huecos al arrastrar rapido.
+        const pasos = Math.ceil(Math.hypot(e.global.x - this.ultimo.x, e.global.y - this.ultimo.y) / 3) || 1;
+        for (let k = 1; k <= pasos; k++) {
+          pintar(
+            this.ultimo.x + ((e.global.x - this.ultimo.x) * k) / pasos,
+            this.ultimo.y + ((e.global.y - this.ultimo.y) * k) / pasos,
+          );
+        }
+        this.ultimo = { x: e.global.x, y: e.global.y };
+      }
+    });
+    const fin = (e: FederatedPointerEvent): void => {
+      this.punteros.delete(e.pointerId);
+      if (this.punteros.size === 0) this.arrastre = 'ninguno';
+      else if (this.punteros.size === 1) {
+        // Queda un dedo tras el pellizco: sigue moviendo la camara, sin pintar.
+        const [p] = [...this.punteros.values()];
+        this.ultimo = { ...p };
+        this.arrastre = 'mover';
+      }
+    };
     st.on('pointerup', fin);
     st.on('pointerupoutside', fin);
+    st.on('pointercancel', fin);
+    st.on('wheel', e => {
+      this.zoomEn(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.global.x, e.global.y);
+    });
   }
 }

@@ -37,7 +37,37 @@ button:disabled { opacity: .5; }
 #girar { display: none; }
 @media (orientation: portrait) and (max-width: 700px) {
   body.jugando #girar {
+    bottom: 64px !important;
     display: block; position: fixed; bottom: 12px; left: 0; right: 0; z-index: 2;
     text-align: center; font-size: .8rem; opacity: .7; margin: 0;
   }
+}
+
+button.secundario { background: #4a3527; }
+#portada h2 { font-size: 1.1rem; }
+
+#barraJugador {
+  position: fixed; bottom: 0; left: 0; right: 0; z-index: 2;
+  display: flex; gap: 6px; justify-content: center; flex-wrap: wrap;
+  padding: 6px; padding-bottom: max(6px, env(safe-area-inset-bottom));
+  background: rgba(27, 20, 16, .85);
+}
+#barraJugador button { padding: 8px 12px; background: #4a3527; }
+#barraJugador button.activo { background: #c0773a; }
+
+.panel {
+  position: fixed; z-index: 3; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: min(92vw, 380px); max-height: 80vh; overflow: auto;
+  background: #2a1f18; border: 1px solid #6b4f3a; border-radius: 12px; padding: 14px;
+}
+.panel h2 { margin: 0 0 8px; font-size: 1.1rem; }
+.panel ul { list-style: none; padding: 0; margin: 0 0 10px; }
+.panel li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #3d2e23; }
+.panel li span.nombre { flex: 1; }
+.panel li button { padding: 4px 8px; font-size: .8rem; background: #8a3b2a; }
+
+#cartel {
+  position: fixed; z-index: 2; top: 40%; left: 50%; transform: translate(-50%, -50%);
+  background: rgba(27, 20, 16, .9); border: 1px solid #6b4f3a; border-radius: 12px;
+  padding: 14px 22px; font-size: 1.3rem; font-weight: 700; text-align: center; pointer-events: none;
 }

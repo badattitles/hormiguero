@@ -7,17 +7,23 @@ con arte, nombre y textos propios.
 **Jugar:** https://badattitles.github.io/hormiguero/
 **Prueba de red (Hito 1):** https://badattitles.github.io/hormiguero/prueba-red/
 
-## Cómo se juega (Hito 2)
+## Cómo se juega
 
-1. El host abre la página en el **PC por cable**, escribe su nombre y pulsa **Crear sala**.
-2. Los demás abren la misma página en el teléfono, ponen el código de 4 letras y pulsan **Unirse**.
-3. El host pulsa **Empezar partida**. Cada jugador recibe un nido con su color, su reina y 12 obreras.
-4. En el Hito 2 solo el host marca túneles: arrastra sobre la tierra, eligiendo antes para qué
-   nido marca. Las obreras de ese nido van y excavan. Los teléfonos ven lo mismo.
+1. El **moderador** abre la página en el **PC por cable**, escribe su nombre y pulsa
+   **Crear sala como moderador**. El moderador no tiene nido: corre la partida y la ve completa.
+2. Los jugadores abren la página en el teléfono (mejor girado), ponen el código de 4 letras y pulsan **Unirse**.
+3. Cuando todos aparezcan en la lista, el moderador pulsa **Empezar partida**. Cada jugador recibe un nido
+   con su color, su reina y 12 obreras.
+4. En el teléfono:
+   - **✋ Mover**: arrastra para mover la cámara. Con dos dedos, zoom.
+   - **⛏ Excavar**: arrastra sobre la tierra para marcar túneles; tus obreras van y los excavan.
+   - **🧽 Borrar**: quita tus marcas.
+   - **🏠 Mi nido**: vuelve a tu nido.
+5. El moderador puede **pausar** la partida y **expulsar** jugadores desde **👥 Jugadores**.
 
 Avisos:
 - En iPhone la conexión se corta al bloquear la pantalla; al volver se reconecta sola y recupera su nido.
-- El host debe dejar la pestaña visible: algunos navegadores frenan las pestañas ocultas.
+- El moderador debe dejar la pestaña visible: algunos navegadores frenan las pestañas ocultas.
 - La roca no se excava: las marcas sobre roca se ignoran y hay que rodearla.
 
 ## Arquitectura
@@ -49,7 +55,7 @@ Cada fusión en `main` se publica sola en GitHub Pages (`.github/workflows/pages
 ## Hitos
 
 1. ✅ Red: sala con código y medición de ping, jitter y pérdida.
-2. 🔄 Simulación mínima: mapa con un nido por jugador, obreras que excavan (esta rama).
-3. Cooperativo: órdenes desde los teléfonos, interpolación, zoom y arrastre táctil.
+2. ✅ Simulación mínima: mapa con un nido por jugador, obreras que excavan.
+3. ✅ Cooperativo: moderador sin nido, órdenes desde los teléfonos, movimiento suave, zoom y arrastre táctil.
 4. Juego: reina, castas, combate, IA enemiga y las 6 mecánicas para revivir (bolsa aleatoria, modo exigente).
 5. Robustez: reconexión completa, guardado, migración de host, TURN, PWA y audio.

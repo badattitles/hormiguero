@@ -1,11 +1,18 @@
 // Sala de juego sobre WebRTC (PeerJS), en estrella: todos se conectan al host.
 // El servidor publico de PeerJS solo presenta a los jugadores; el trafico va directo.
+//
+// El host es el MODERADOR: corre la simulacion pero no tiene nido. Cada telefono
+// que esta en la sala al empezar recibe un nido (0, 1, 2...).
 
 import Peer, { type DataConnection, type PeerOptions } from 'peerjs';
 import type { MensajeControl } from '../compartido/protocolo.ts';
 
-export const PREFIJO = 'hormiguero-v2-';
+// Cambia con cada version incompatible, para que no se mezclen telefonos con versiones distintas.
+export const PREFIJO = 'hormiguero-v3-';
+/** Jugadores con nido, sin contar al moderador. */
 export const MAX_JUGADORES = 8;
+/** Ordenes por segundo que se aceptan de cada telefono. */
+const ORDENES_POR_SEGUNDO = 30;
 
 /**
  * Servidor de presentacion. Por defecto el publico de PeerJS; para pruebas locales o un
@@ -19,7 +26,7 @@ function opcionesPeer(): PeerOptions {
   return { host: m[1], port: Number(m[2]), path: '/', secure: !local };
 }
 
-const limpiarNombre = (n: unknown, def: string): string =>
+export const limpiarNombre = (n: unknown, def: string): string =>
   (String(n ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 16)) || def;
 
 /** Convierte lo que entrega PeerJS (ArrayBuffer o vista) en ArrayBuffer, o null si no es binario. */
@@ -40,36 +47,53 @@ export function codigoAleatorio(largo = 4): string {
   return s;
 }
 
+function reconectarSenal(peer: Peer): void {
+  // Se perdio el servidor de presentacion; las conexiones ya hechas siguen vivas.
+  if (!peer.destroyed) setTimeout(() => { if (!peer.destroyed && peer.disconnected) peer.reconnect(); }, 2000);
+}
+
 // ---------------------------------------------------------------------------
-// Host
+// Host (moderador)
 // ---------------------------------------------------------------------------
 
 interface Remoto {
   conn: DataConnection;
   nombre: string;
   indice: number; // nido asignado; -1 = espectador
+  fichas: number; // limite de ordenes por segundo
+  ultimaRecarga: number;
+}
+
+export interface JugadorSala {
+  id: string;
+  nombre: string;
+  indice: number;
 }
 
 export interface EventosHost {
   estado(texto: string): void;
-  jugadores(nombres: string[]): void;
-  /** Mapa completo actual, para quien entra con la partida ya empezada. */
+  jugadores(lista: JugadorSala[]): void;
+  /** Mapa completo actual, para quien entra con la partida ya empezada o se reconecta. */
   mapaActual(): ArrayBuffer | null;
+  /** Orden de juego de un telefono con nido. */
+  orden(nido: number, m: MensajeControl): void;
 }
 
 export class SalaHost {
   codigo = '';
   enCurso = false;
+  pausado = false;
   semilla = '';
   nidos = 0;
+  readonly moderador: string;
   private readonly remotos = new Map<string, Remoto>();
   /** Nido de cada jugador por su ID de PeerJS, para devolverselo si se reconecta. */
   private readonly nidoPorPeer = new Map<string, number>();
+  private readonly expulsados = new Set<string>();
   private readonly ev: EventosHost;
-  private readonly miNombre: string;
 
   constructor(nombre: string, eventos: EventosHost) {
-    this.miNombre = limpiarNombre(nombre, 'Host');
+    this.moderador = limpiarNombre(nombre, 'Moderador');
     this.ev = eventos;
   }
 
@@ -80,13 +104,10 @@ export class SalaHost {
         const peer = new Peer(PREFIJO + this.codigo, opcionesPeer());
         peer.on('open', () => resolver(this.codigo));
         peer.on('connection', conn => this.recibir(conn));
-        peer.on('disconnected', () => {
-          // Se perdio el servidor de presentacion; las conexiones ya hechas siguen vivas.
-          if (!peer.destroyed) setTimeout(() => peer.reconnect(), 2000);
-        });
+        peer.on('disconnected', () => reconectarSenal(peer));
         peer.on('error', e => {
           if (e.type === 'unavailable-id' && quedan > 0) { peer.destroy(); intentar(quedan - 1); }
-          else if (!this.codigo || !peer.open) rechazar(new Error(e.type));
+          else if (!peer.open) rechazar(new Error(e.type));
           else this.ev.estado('Aviso de red: ' + e.type);
         });
       };
@@ -94,67 +115,106 @@ export class SalaHost {
     });
   }
 
-  nombres(): string[] {
-    return [this.miNombre, ...[...this.remotos.values()].map(r => r.nombre)];
+  lista(): JugadorSala[] {
+    return [...this.remotos].map(([id, r]) => ({ id, nombre: r.nombre, indice: r.indice }));
   }
 
-  /** Reparte un nido a cada jugador conectado. Devuelve el numero de nidos. */
+  /** Reparte un nido a cada telefono conectado (hasta 8). Devuelve el numero de nidos (0 si no hay nadie). */
   iniciar(semilla: string): number {
+    if (this.remotos.size === 0) return 0;
     this.enCurso = true;
     this.semilla = semilla;
-    let i = 1;
-    for (const [id, r] of this.remotos) { r.indice = i++; this.nidoPorPeer.set(id, r.indice); }
+    let i = 0;
+    for (const [id, r] of this.remotos) {
+      r.indice = i < MAX_JUGADORES ? i++ : -1;
+      if (r.indice >= 0) this.nidoPorPeer.set(id, r.indice);
+    }
     this.nidos = i;
     for (const r of this.remotos.values()) this.enviar(r, { t: 'inicio', indice: r.indice, nidos: this.nidos, semilla });
     this.avisarLobby();
     return this.nidos;
   }
 
-  difundir(buf: ArrayBuffer): void {
-    for (const r of this.remotos.values()) {
-      try { r.conn.send(buf); } catch { /* la conexion se esta cerrando */ }
-    }
+  pausar(pausado: boolean): void {
+    this.pausado = pausado;
+    this.difundir({ t: 'pausa', pausado });
+  }
+
+  /** Saca a un jugador de la sala; no podra volver a entrar con la misma sesion. */
+  expulsar(id: string): void {
+    const r = this.remotos.get(id);
+    if (!r) return;
+    this.expulsados.add(id);
+    this.enviar(r, { t: 'expulsado' });
+    setTimeout(() => { try { r.conn.close(); } catch { /* ignorar */ } }, 300);
+    this.remotos.delete(id);
+    this.ev.estado(r.nombre + ' fue expulsado.');
+    this.avisarLobby();
+  }
+
+  difundir(m: ArrayBuffer | MensajeControl): void {
+    for (const r of this.remotos.values()) this.enviar(r, m);
   }
 
   private enviar(r: Remoto, m: MensajeControl | ArrayBuffer): void {
-    try { r.conn.send(m); } catch { /* ignorar */ }
+    try { r.conn.send(m); } catch { /* la conexion se esta cerrando */ }
   }
 
   private recibir(conn: DataConnection): void {
     conn.on('open', () => {
+      if (this.expulsados.has(conn.peer)) {
+        try { conn.send({ t: 'expulsado' } satisfies MensajeControl); } catch { /* ignorar */ }
+        setTimeout(() => conn.close(), 300);
+        return;
+      }
       const anterior = this.remotos.get(conn.peer);
       if (anterior) { try { anterior.conn.close(); } catch { /* ignorar */ } }
-      else if (this.remotos.size >= MAX_JUGADORES - 1) {
+      else if (this.remotos.size >= MAX_JUGADORES + 4) {
+        // Hasta 8 jugadores con nido y unos pocos espectadores.
         try { conn.send({ t: 'lleno' } satisfies MensajeControl); } catch { /* ignorar */ }
         setTimeout(() => conn.close(), 500);
         return;
       }
       const meta = conn.metadata as { nombre?: unknown } | undefined;
       const r: Remoto = {
-        conn, nombre: limpiarNombre(meta?.nombre, 'Jugador'), indice: this.nidoPorPeer.get(conn.peer) ?? -1,
+        conn,
+        nombre: limpiarNombre(meta?.nombre, 'Jugador'),
+        indice: this.nidoPorPeer.get(conn.peer) ?? -1,
+        fichas: ORDENES_POR_SEGUNDO,
+        ultimaRecarga: performance.now(),
       };
       this.remotos.set(conn.peer, r);
-      this.ev.estado(r.nombre + ' se unio.');
+      this.ev.estado(r.nombre + (anterior ? ' volvio.' : ' se unio.'));
       this.avisarLobby();
       if (this.enCurso) {
-        // Si vuelve tras una desconexion recupera su nido; si es nuevo, mira como
-        // espectador (unirse a mitad de partida con nido propio llega en el Hito 5).
+        // Si vuelve tras una desconexion recupera su nido; si es nuevo, mira como espectador.
         this.enviar(r, { t: 'inicio', indice: r.indice, nidos: this.nidos, semilla: this.semilla });
         const mapa = this.ev.mapaActual();
         if (mapa) this.enviar(r, mapa);
+        if (this.pausado) this.enviar(r, { t: 'pausa', pausado: true });
       }
     });
     conn.on('data', d => {
       const r = this.remotos.get(conn.peer);
       if (!r || r.conn !== conn || !d || typeof d !== 'object' || comoBuffer(d)) return;
-      const m = d as Partial<MensajeControl>;
-      if (m.t === 'ping' && Number.isFinite((m as { id: number }).id)) {
-        this.enviar(r, { t: 'pong', id: (m as { id: number }).id });
-      } else if (m.t === 'hola') {
-        r.nombre = limpiarNombre((m as { nombre: unknown }).nombre, r.nombre);
-        this.avisarLobby();
+      const m = d as MensajeControl;
+      if (m.t === 'ping' && Number.isFinite(m.id)) {
+        this.enviar(r, { t: 'pong', id: m.id });
+        return;
       }
-      // Las ordenes de juego desde los telefonos llegan en el Hito 3.
+      if (m.t === 'hola') {
+        r.nombre = limpiarNombre(m.nombre, r.nombre);
+        this.avisarLobby();
+        return;
+      }
+      // Ordenes de juego: solo con partida en curso, sin pausa, con nido y sin pasarse del limite.
+      if (!this.enCurso || this.pausado || r.indice < 0) return;
+      const ahora = performance.now();
+      r.fichas = Math.min(ORDENES_POR_SEGUNDO, r.fichas + ((ahora - r.ultimaRecarga) / 1000) * ORDENES_POR_SEGUNDO);
+      r.ultimaRecarga = ahora;
+      if (r.fichas < 1) return;
+      r.fichas--;
+      this.ev.orden(r.indice, m);
     });
     conn.on('close', () => {
       const r = this.remotos.get(conn.peer);
@@ -167,9 +227,13 @@ export class SalaHost {
   }
 
   private avisarLobby(): void {
-    const jugadores = this.nombres();
-    this.ev.jugadores(jugadores);
-    for (const r of this.remotos.values()) this.enviar(r, { t: 'lobby', jugadores, enCurso: this.enCurso });
+    const lista = this.lista();
+    this.ev.jugadores(lista);
+    // Antes de empezar, el orden de la lista es el orden en que se repartiran los nidos.
+    const jugadores = this.enCurso
+      ? Array.from({ length: this.nidos }, (_, i) => lista.find(j => j.indice === i)?.nombre ?? '(ausente)')
+      : lista.map(j => j.nombre);
+    this.difundir({ t: 'lobby', moderador: this.moderador, jugadores, enCurso: this.enCurso });
   }
 }
 
@@ -179,10 +243,12 @@ export class SalaHost {
 
 export interface EventosCliente {
   estado(texto: string): void;
-  jugadores(nombres: string[], enCurso: boolean): void;
+  jugadores(moderador: string, nombres: string[], enCurso: boolean): void;
   inicio(indice: number, nidos: number, semilla: string): void;
   binario(buf: ArrayBuffer): void;
   ping(ms: number): void;
+  pausa(pausado: boolean): void;
+  expulsado(): void;
 }
 
 export class SalaCliente {
@@ -207,13 +273,18 @@ export class SalaCliente {
       const peer = new Peer(opcionesPeer());
       this.peer = peer;
       peer.on('open', () => { this.conectar(); resolver(); });
-      peer.on('disconnected', () => { if (!peer.destroyed) setTimeout(() => peer.reconnect(), 2000); });
+      peer.on('disconnected', () => reconectarSenal(peer));
       peer.on('error', e => {
-        if (e.type === 'peer-unavailable') { this.ev.estado('No existe una sala con ese codigo (o el host se fue).'); }
+        if (e.type === 'peer-unavailable') this.ev.estado('No existe una sala con ese codigo (o el host se fue).');
         else this.ev.estado('Error de red: ' + e.type);
         if (!peer.open) rechazar(new Error(e.type));
       });
     });
+  }
+
+  enviar(m: MensajeControl): void {
+    if (!this.conn?.open) return;
+    try { this.conn.send(m); } catch { /* ignorar */ }
   }
 
   private conectar(): void {
@@ -227,7 +298,7 @@ export class SalaCliente {
     this.conn = conn;
     conn.on('open', () => {
       this.ev.estado('Conectado.');
-      try { conn.send({ t: 'hola', nombre: this.nombre } satisfies MensajeControl); } catch { /* ignorar */ }
+      this.enviar({ t: 'hola', nombre: this.nombre });
       clearInterval(this.reloj);
       this.reloj = setInterval(() => this.medirPing(), 2000);
     });
@@ -238,10 +309,17 @@ export class SalaCliente {
       const m = d as MensajeControl;
       switch (m.t) {
         case 'lobby':
-          this.ev.jugadores(Array.isArray(m.jugadores) ? m.jugadores.map(n => limpiarNombre(n, '?')) : [], m.enCurso === true);
+          this.ev.jugadores(
+            limpiarNombre(m.moderador, 'Moderador'),
+            Array.isArray(m.jugadores) ? m.jugadores.map(n => limpiarNombre(n, '?')) : [],
+            m.enCurso === true,
+          );
           break;
         case 'inicio':
           this.ev.inicio(Number(m.indice), Number(m.nidos), String(m.semilla).slice(0, 8));
+          break;
+        case 'pausa':
+          this.ev.pausa(m.pausado === true);
           break;
         case 'pong': {
           const t0 = this.pendientes.get(m.id);
@@ -250,7 +328,11 @@ export class SalaCliente {
         }
         case 'lleno':
           this.sinSala = true;
-          this.ev.estado('La sala esta llena (maximo ' + MAX_JUGADORES + ').');
+          this.ev.estado('La sala esta llena.');
+          break;
+        case 'expulsado':
+          this.sinSala = true;
+          this.ev.expulsado();
           break;
       }
     });
@@ -279,6 +361,6 @@ export class SalaCliente {
     const id = ++this.seq;
     this.pendientes.set(id, performance.now());
     if (this.pendientes.size > 20) this.pendientes.delete(this.pendientes.keys().next().value!);
-    try { this.conn.send({ t: 'ping', id } satisfies MensajeControl); } catch { /* ignorar */ }
+    this.enviar({ t: 'ping', id });
   }
 }

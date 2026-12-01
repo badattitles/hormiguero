@@ -37,10 +37,20 @@ export interface EntidadRed {
   y: number;
 }
 
+/** Entidad tal como la dibuja un telefono: con su posicion anterior para interpolar. */
+export interface EntidadVista extends EntidadRed {
+  px: number;
+  py: number;
+}
+
 export type MensajeControl =
   | { t: 'hola'; nombre: string }
-  | { t: 'lobby'; jugadores: string[]; enCurso: boolean }
+  // jugadores[i] es el jugador del nido i; el moderador (host) va aparte y no tiene nido.
+  | { t: 'lobby'; moderador: string; jugadores: string[]; enCurso: boolean }
   | { t: 'inicio'; indice: number; nidos: number; semilla: string }
+  | { t: 'marcar'; celdas: number[]; poner: boolean }
+  | { t: 'pausa'; pausado: boolean }
+  | { t: 'expulsado' }
   | { t: 'lleno' }
   | { t: 'ping'; id: number }
   | { t: 'pong'; id: number };
@@ -87,8 +97,12 @@ export function codificarMapa(tick: number, celdas: Uint8Array): ArrayBuffer {
 /** Estado que reconstruye cada telefono (y el propio host) a partir de los mensajes binarios. */
 export class EstadoCliente {
   celdas = new Uint8Array(ANCHO * ALTO);
-  entidades = new Map<number, EntidadRed>();
+  entidades = new Map<number, EntidadVista>();
   tick = -1;
+  /** Momento (performance.now) en que llego el ultimo snapshot, para interpolar. */
+  tSnapshot = 0;
+  /** Intervalo medio entre snapshots en ms (unos 100). */
+  intervalo = 100;
   tieneMapa = false;
   /** Indices de celdas que cambiaron desde la ultima vez que se dibujo. */
   sucias = new Set<number>();
@@ -113,17 +127,26 @@ export class EstadoCliente {
     const nCam = dv.getUint16(7, true);
     if (buf.byteLength !== 9 + nEnt * BYTES_ENTIDAD + nCam * BYTES_CAMBIO) return false;
     this.tick = dv.getUint32(1, true);
+    const ahora = performance.now();
+    if (this.tSnapshot > 0) {
+      const dt = Math.min(500, Math.max(20, ahora - this.tSnapshot));
+      this.intervalo = this.intervalo * 0.8 + dt * 0.2;
+    }
+    this.tSnapshot = ahora;
     const vistos = new Set<number>();
     let o = 9;
     for (let i = 0; i < nEnt; i++, o += BYTES_ENTIDAD) {
       const id = dv.getUint16(o, true);
       const tn = dv.getUint8(o + 2);
-      const e = this.entidades.get(id) ?? { id, tipo: 0, nido: 0, estado: 0, x: 0, y: 0 };
+      const x = dv.getUint16(o + 4, true) / SUBCELDA;
+      const y = dv.getUint16(o + 6, true) / SUBCELDA;
+      let e = this.entidades.get(id);
+      if (!e) e = { id, tipo: 0, nido: 0, estado: 0, x, y, px: x, py: y };
+      e.px = e.x; e.py = e.y;
       e.tipo = tn & 0x0f;
       e.nido = tn >> 4;
       e.estado = dv.getUint8(o + 3);
-      e.x = dv.getUint16(o + 4, true) / SUBCELDA;
-      e.y = dv.getUint16(o + 6, true) / SUBCELDA;
+      e.x = x; e.y = y;
       this.entidades.set(id, e);
       vistos.add(id);
     }
@@ -136,5 +159,10 @@ export class EstadoCliente {
       this.sucias.add(idx);
     }
     return true;
+  }
+
+  /** Fraccion (0..1) entre el snapshot anterior y el ultimo, para dibujar movimiento suave. */
+  alfa(ahora = performance.now()): number {
+    return Math.min(1, Math.max(0, (ahora - this.tSnapshot) / this.intervalo));
   }
 }

@@ -10,10 +10,12 @@ const TICKS_POR_SNAPSHOT = 2;
 
 export type OrdenWorker =
   | { t: 'iniciar'; nidos: number; semilla: string }
-  | { t: 'marcar'; celdas: number[]; nido: number; poner: boolean };
+  | { t: 'marcar'; celdas: number[]; nido: number; poner: boolean }
+  | { t: 'pausar'; pausado: boolean };
 
 const ctx = self as unknown as Worker;
 let mundo: Mundo | null = null;
+let pausado = false;
 let siguiente = 0;
 let reloj: ReturnType<typeof setInterval> | undefined;
 
@@ -24,6 +26,7 @@ function enviar(buf: ArrayBuffer): void {
 function bucle(): void {
   if (!mundo) return;
   const ahora = performance.now();
+  if (pausado) { siguiente = ahora; return; }
   let n = 0;
   while (siguiente <= ahora && n < 5) {
     mundo.avanzar();
@@ -48,5 +51,7 @@ ctx.addEventListener('message', (ev: MessageEvent) => {
     reloj = setInterval(bucle, TICK_MS / 2);
   } else if (m.t === 'marcar' && mundo) {
     mundo.marcar(m.celdas, m.nido, m.poner === true);
+  } else if (m.t === 'pausar') {
+    pausado = m.pausado === true;
   }
 });
