@@ -1,0 +1,22 @@
+{
+  "name": "hormiguero",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Juego cooperativo de hormigas para jugar entre amigos (web, iOS y Android).",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "test": "node --experimental-strip-types pruebas/simulacion.test.ts"
+  },
+  "dependencies": {
+    "peerjs": "1.5.5",
+    "pixi.js": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

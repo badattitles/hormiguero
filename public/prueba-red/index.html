@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hormiguero - Prueba de red</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; background:#1b1410; color:#f3e9dc; margin:0; padding:16px; }
+  h1 { font-size:1.3rem; margin:0 0 12px; }
+  input, button { font-size:1rem; padding:10px; border-radius:8px; border:1px solid #6b4f3a; margin:4px 0; width:100%; box-sizing:border-box; }
+  input { background:#2a1f18; color:#f3e9dc; }
+  button { background:#c0773a; color:#fff; border:none; font-weight:600; }
+  .bloque { max-width:520px; margin:auto; }
+  table { width:100%; border-collapse:collapse; margin-top:12px; font-variant-numeric:tabular-nums; }
+  th, td { padding:6px; border-bottom:1px solid #3d2e23; text-align:right; }
+  th:first-child, td:first-child { text-align:left; }
+  .codigo { font-size:2rem; letter-spacing:.3em; color:#ffb470; }
+  #estado { color:#ffcf99; min-height:1.2em; }
+</style>
+</head>
+<body>
+<div class="bloque">
+  <h1>Hormiguero · Prueba de red</h1>
+  <p style="font-size:.85rem;opacity:.7"><a href="../" style="color:#ffcf99">← Volver al juego</a></p>
+  <div id="inicio">
+    <input id="nombre" placeholder="Tu nombre" maxlength="16">
+    <button id="crear">Crear sala (host)</button>
+    <p style="text-align:center;margin:8px 0">o</p>
+    <input id="codigo" placeholder="Código de sala" maxlength="4" autocapitalize="characters">
+    <button id="unirse">Unirse</button>
+  </div>
+  <div id="sala" hidden>
+    <div>Sala: <span class="codigo" id="codSala"></span></div>
+    <div><span id="rol"></span> · Jugadores: <b id="jugadores">1/8</b></div>
+    <label id="cargaBox" hidden style="display:block;margin-top:8px">
+      <input type="checkbox" id="carga" style="width:auto"> Simular carga de juego (8 jugadores, 10/s)
+    </label>
+    <table>
+      <thead><tr><th>Jugador</th><th>Ping</th><th>Jitter</th><th>Pérdida</th><th>KB/s</th></tr></thead>
+      <tbody id="tabla"></tbody>
+    </table>
+    <p style="font-size:.85rem;opacity:.7">Ping medido entre cada jugador y el host.</p>
+  </div>
+  <p id="estado"></p>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const PREFIJO = 'hormiguero-prueba-v1-';
+const MAX_JUGADORES = 8;
+const ENTIDADES = 8 * 150 + 300;
+const BYTES_ENTIDAD = 8;
+let peer = null, esHost = false, codigo = '', miNombre = '';
+let filasRemotas = [];
+const conexiones = new Map();
+const estado = t => { $('estado').textContent = t; };
+const esc = s => String(s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+function nuevasStats() { return { seq: 0, pend: new Map(), res: [], rtts: [], bytes: 0, kbps: 0 }; }
+function resumen(st) {
+  const r = st.rtts.slice(-20);
+  const ping = r.length ? r.reduce((a, b) => a + b, 0) / r.length : null;
+  let jit = 0;
+  for (let i = 1; i < r.length; i++) jit += Math.abs(r[i] - r[i - 1]);
+  jit = r.length > 1 ? jit / (r.length - 1) : 0;
+  const o = st.res.slice(-40);
+  const perd = o.length ? 100 * o.filter(x => !x).length / o.length : 0;
+  return { ping, jit, perd };
+}
+function enviarPing(c) {
+  const st = c.st, id = ++st.seq, ahora = performance.now();
+  st.pend.set(id, ahora);
+  try { c.conn.send({ t: 'ping', id }); } catch (e) {}
+  for (const [k, ts] of st.pend) { if (ahora - ts > 2000) { st.pend.delete(k); st.res.push(false); } }
+  if (st.res.length > 200) st.res.splice(0, 100);
+}
+function alRecibir(c, d) {
+  if (d instanceof ArrayBuffer) { c.st.bytes += d.byteLength; return; }
+  if (!d || typeof d !== 'object') return;
+  switch (d.t) {
+    case 'ping': try { c.conn.send({ t: 'pong', id: d.id }); } catch (e) {} break;
+    case 'pong': {
+      const ts = c.st.pend.get(d.id);
+      if (ts !== undefined) {
+        c.st.pend.delete(d.id);
+        c.st.rtts.push(performance.now() - ts);
+        c.st.res.push(true);
+        if (c.st.rtts.length > 200) c.st.rtts.splice(0, 100);
+      }
+      break;
+    }
+    case 'hola':  c.nombre = String(d.nombre || 'Jugador').slice(0, 16); break;
+    case 'kbps':  c.st.kbps = Number(d.v) || 0; break;
+    case 'tabla': filasRemotas = Array.isArray(d.filas) ? d.filas : []; break;
+    case 'lleno': estado('La sala está llena (máximo ' + MAX_JUGADORES + ').'); break;
+  }
+}
+function prepararConexion(conn, nombre) {
+  const c = { conn, nombre: nombre || 'Jugador', st: nuevasStats() };
+  conn.on('open', () => {
+    if (esHost && conexiones.size >= MAX_JUGADORES - 1) { conn.send({ t: 'lleno' }); setTimeout(() => conn.close(), 500); return; }
+    conexiones.set(conn.peer, c);
+    if (!esHost) { conn.send({ t: 'hola', nombre: miNombre }); estado('Conectado al host.'); }
+    else estado(c.nombre + ' se unió.');
+  });
+  conn.on('data', d => alRecibir(c, d));
+  conn.on('close', () => { conexiones.delete(conn.peer); estado(esHost ? c.nombre + ' salió.' : 'Se perdió la conexión con el host.'); });
+  conn.on('error', e => estado('Error de conexión: ' + (e.type || e)));
+}
+function codigoAleatorio() {
+  const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let s = '';
+  for (let i = 0; i < 4; i++) s += a[Math.floor(Math.random() * a.length)];
+  return s;
+}
+function mostrarSala() {
+  $('inicio').hidden = true; $('sala').hidden = false;
+  $('codSala').textContent = codigo;
+  $('rol').textContent = esHost ? 'Eres el host' : 'Conectado como ' + miNombre;
+  $('cargaBox').hidden = !esHost;
+}
+function crearSala() {
+  esHost = true; codigo = codigoAleatorio();
+  peer = new Peer(PREFIJO + codigo);
+  peer.on('open', () => { mostrarSala(); estado('Comparte el código con tus amigos.'); });
+  peer.on('connection', conn => prepararConexion(conn, conn.metadata && conn.metadata.nombre));
+  peer.on('error', e => { if (e.type === 'unavailable-id') { peer.destroy(); crearSala(); } else estado('Error: ' + e.type); });
+}
+function unirse() {
+  codigo = $('codigo').value.trim().toUpperCase();
+  if (codigo.length !== 4) { estado('El código tiene 4 caracteres.'); return; }
+  esHost = false;
+  peer = new Peer();
+  peer.on('open', () => {
+    mostrarSala(); estado('Conectando...');
+    const conn = peer.connect(PREFIJO + codigo, { metadata: { nombre: miNombre }, serialization: 'binary' });
+    prepararConexion(conn, 'Host');
+  });
+  peer.on('error', e => estado(e.type === 'peer-unavailable' ? 'No existe una sala con ese código.' : 'Error: ' + e.type));
+}
+function render() {
+  let filas;
+  if (esHost) {
+    filas = [...conexiones.values()].map(c => Object.assign({ nombre: c.nombre, kbps: c.st.kbps }, resumen(c.st)));
+    for (const c of conexiones.values()) { try { c.conn.send({ t: 'tabla', filas }); } catch (e) {} }
+  } else { filas = filasRemotas; }
+  $('tabla').innerHTML = filas.length
+    ? filas.map(f => '<tr><td>' + esc(f.nombre) + '</td><td>' + (f.ping == null ? '–' : f.ping.toFixed(0) + ' ms') +
+        '</td><td>' + f.jit.toFixed(1) + ' ms</td><td>' + f.perd.toFixed(0) + '%</td><td>' + (f.kbps || 0).toFixed(0) + '</td></tr>').join('')
+    : '<tr><td colspan="5">Esperando jugadores…</td></tr>';
+  $('jugadores').textContent = (filas.length + 1) + '/' + MAX_JUGADORES;
+}
+setInterval(() => { for (const c of conexiones.values()) enviarPing(c); }, 500);
+setInterval(() => {
+  if (!peer) return;
+  if (!esHost) {
+    for (const c of conexiones.values()) {
+      const v = c.st.bytes / 1024; c.st.bytes = 0;
+      try { c.conn.send({ t: 'kbps', v }); } catch (e) {}
+    }
+  }
+  render();
+}, 1000);
+let timerCarga = null;
+$('carga').onchange = e => {
+  clearInterval(timerCarga);
+  if (!e.target.checked) return;
+  const snapshot = new Uint8Array(ENTIDADES * BYTES_ENTIDAD);
+  timerCarga = setInterval(() => { for (const c of conexiones.values()) { try { c.conn.send(snapshot.buffer.slice(0)); } catch (err) {} } }, 100);
+};
+$('crear').onclick  = () => { miNombre = $('nombre').value.trim() || 'Host'; crearSala(); };
+$('unirse').onclick = () => { miNombre = $('nombre').value.trim() || 'Jugador'; unirse(); };
+</script>
+</body>
+</html>

@@ -1,1 +1,55 @@
-# hormiguero
+# Hormiguero
+
+Juego cooperativo de hormigas para jugar entre amigos desde el navegador (PC, iPhone y Android).
+Proyecto privado y sin fines de lucro: recrea la *mecánica* de los juegos de colonias de hormigas
+con arte, nombre y textos propios.
+
+**Jugar:** https://badattitles.github.io/hormiguero/
+**Prueba de red (Hito 1):** https://badattitles.github.io/hormiguero/prueba-red/
+
+## Cómo se juega (Hito 2)
+
+1. El host abre la página en el **PC por cable**, escribe su nombre y pulsa **Crear sala**.
+2. Los demás abren la misma página en el teléfono, ponen el código de 4 letras y pulsan **Unirse**.
+3. El host pulsa **Empezar partida**. Cada jugador recibe un nido con su color, su reina y 12 obreras.
+4. En el Hito 2 solo el host marca túneles: arrastra sobre la tierra, eligiendo antes para qué
+   nido marca. Las obreras de ese nido van y excavan. Los teléfonos ven lo mismo.
+
+Avisos:
+- En iPhone la conexión se corta al bloquear la pantalla; al volver se reconecta sola y recupera su nido.
+- El host debe dejar la pestaña visible: algunos navegadores frenan las pestañas ocultas.
+- La roca no se excava: las marcas sobre roca se ignoran y hay que rodearla.
+
+## Arquitectura
+
+- **Host autoritativo.** La simulación corre solo en el navegador del host, dentro de un Web Worker
+  (`src/sim/`), a 20 ticks/s. Cada 2 ticks genera un snapshot binario.
+- **Red en estrella con WebRTC (PeerJS).** El host reenvía cada snapshot a todos (`src/red/sala.ts`).
+- **Todos dibujan igual.** Host y teléfonos reconstruyen un `EstadoCliente` a partir de los mensajes
+  y lo dibujan con PixiJS (`src/render/vista.ts`).
+- **Formato de mensajes** en `src/compartido/protocolo.ts`: estado completo, 8 bytes por entidad,
+  con un ID por entidad para poder filtrar por pantalla más adelante.
+
+## Desarrollo
+
+```bash
+npm install
+npm test          # pruebas de la simulacion y del protocolo (sin navegador)
+npm run dev       # servidor local con recarga
+npm run build     # compila a dist/
+```
+
+Opciones de URL:
+- `?senal=host:puerto` usa otro servidor de presentación de PeerJS (por ejemplo uno propio o uno
+  local para pruebas: `?senal=127.0.0.1:9000`).
+- `?depurar` expone el estado en la consola como `window.hormiguero`.
+
+Cada fusión en `main` se publica sola en GitHub Pages (`.github/workflows/pages.yml`).
+
+## Hitos
+
+1. ✅ Red: sala con código y medición de ping, jitter y pérdida.
+2. 🔄 Simulación mínima: mapa con un nido por jugador, obreras que excavan (esta rama).
+3. Cooperativo: órdenes desde los teléfonos, interpolación, zoom y arrastre táctil.
+4. Juego: reina, castas, combate, IA enemiga y las 6 mecánicas para revivir (bolsa aleatoria, modo exigente).
+5. Robustez: reconexión completa, guardado, migración de host, TURN, PWA y audio.
