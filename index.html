@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#1b1410">
+<title>Hormiguero</title>
+<link rel="stylesheet" href="./src/estilos.css">
+</head>
+<body>
+<div id="juego"></div>
+
+<header id="hud" hidden>
+  <span>Sala <b id="hudSala"></b></span>
+  <span>Semilla <b id="hudSemilla"></b></span>
+  <span id="hudRol"></span>
+  <span id="hudPing"></span>
+  <span id="controles" hidden>
+    <label>Marcar para
+      <select id="selNido"></select>
+    </label>
+    <button id="btnModo" type="button">Modo: excavar</button>
+  </span>
+  <span id="hudEstado" class="tenue"></span>
+</header>
+
+<main id="portada">
+  <h1>Hormiguero</h1>
+  <p class="tenue">Hito 2 · simulación mínima</p>
+
+  <section id="inicio">
+    <input id="nombre" placeholder="Tu nombre" maxlength="16" autocomplete="nickname">
+    <button id="crear" type="button">Crear sala (host, en el PC)</button>
+    <p class="o">o</p>
+    <input id="codigo" placeholder="Código de sala" maxlength="4" autocapitalize="characters" autocomplete="off">
+    <button id="unirse" type="button">Unirse</button>
+  </section>
+
+  <section id="lobby" hidden>
+    <p>Sala <span class="codigo" id="codSala"></span></p>
+    <ol id="listaJugadores"></ol>
+    <button id="empezar" type="button" hidden>Empezar partida</button>
+    <p id="esperando" class="tenue" hidden>Esperando a que el host empiece…</p>
+  </section>
+
+  <p id="estado"></p>
+  <p class="tenue pie"><a href="./prueba-red/">Prueba de red (Hito 1)</a></p>
+</main>
+
+<p id="girar">Gira el teléfono para ver el mapa más grande.</p>
+
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>
