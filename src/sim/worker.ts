@@ -4,13 +4,15 @@
 import { Mundo, TICKS_POR_SEGUNDO } from './mundo.ts';
 import { codificarMapa } from '../compartido/protocolo.ts';
 import { MAX_NIDOS } from '../compartido/mapa.ts';
+import type { MensajeControl } from '../compartido/protocolo.ts';
 
 const TICK_MS = 1000 / TICKS_POR_SEGUNDO;
 const TICKS_POR_SNAPSHOT = 2;
 
 export type OrdenWorker =
-  | { t: 'iniciar'; nidos: number; semilla: string }
+  | { t: 'iniciar'; nidos: number; semilla: string; mecanica: number }
   | { t: 'marcar'; celdas: number[]; nido: number; poner: boolean }
+  | { t: 'orden'; nido: number; orden: MensajeControl }
   | { t: 'pausar'; pausado: boolean };
 
 const ctx = self as unknown as Worker;
@@ -43,7 +45,7 @@ ctx.addEventListener('message', (ev: MessageEvent) => {
   if (!m || typeof m !== 'object') return;
   if (m.t === 'iniciar') {
     const nidos = Math.min(MAX_NIDOS, Math.max(1, Math.floor(Number(m.nidos) || 1)));
-    mundo = new Mundo(nidos, String(m.semilla));
+    mundo = new Mundo(nidos, String(m.semilla), Number(m.mecanica));
     enviar(codificarMapa(mundo.tick, mundo.celdas));
     enviar(mundo.snapshot());
     siguiente = performance.now() + TICK_MS;
@@ -51,6 +53,12 @@ ctx.addEventListener('message', (ev: MessageEvent) => {
     reloj = setInterval(bucle, TICK_MS / 2);
   } else if (m.t === 'marcar' && mundo) {
     mundo.marcar(m.celdas, m.nido, m.poner === true);
+  } else if (m.t === 'orden' && mundo && m.orden && typeof m.orden === 'object') {
+    const o = m.orden;
+    if (o.t === 'criar') mundo.criar(m.nido, o.casta);
+    else if (o.t === 'incursion') mundo.incursion(m.nido, o.activa === true);
+    else if (o.t === 'ayudar') mundo.ayudar(m.nido, Number(o.nido));
+    else if (o.t === 'aportar') mundo.aportar(m.nido);
   } else if (m.t === 'pausar') {
     pausado = m.pausado === true;
   }

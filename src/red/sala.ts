@@ -84,6 +84,7 @@ export class SalaHost {
   enCurso = false;
   pausado = false;
   semilla = '';
+  mecanica = 0;
   nidos = 0;
   readonly moderador: string;
   private readonly remotos = new Map<string, Remoto>();
@@ -119,18 +120,24 @@ export class SalaHost {
     return [...this.remotos].map(([id, r]) => ({ id, nombre: r.nombre, indice: r.indice }));
   }
 
+  /** Cuantos jugadores tendrian nido si se empezara ahora. */
+  jugadoresConNido(): number {
+    return Math.min(MAX_JUGADORES, this.remotos.size);
+  }
+
   /** Reparte un nido a cada telefono conectado (hasta 8). Devuelve el numero de nidos (0 si no hay nadie). */
-  iniciar(semilla: string): number {
+  iniciar(semilla: string, mecanica: number): number {
     if (this.remotos.size === 0) return 0;
     this.enCurso = true;
     this.semilla = semilla;
+    this.mecanica = mecanica;
     let i = 0;
     for (const [id, r] of this.remotos) {
       r.indice = i < MAX_JUGADORES ? i++ : -1;
       if (r.indice >= 0) this.nidoPorPeer.set(id, r.indice);
     }
     this.nidos = i;
-    for (const r of this.remotos.values()) this.enviar(r, { t: 'inicio', indice: r.indice, nidos: this.nidos, semilla });
+    for (const r of this.remotos.values()) this.enviar(r, { t: 'inicio', indice: r.indice, nidos: this.nidos, semilla, mecanica });
     this.avisarLobby();
     return this.nidos;
   }
@@ -188,7 +195,7 @@ export class SalaHost {
       this.avisarLobby();
       if (this.enCurso) {
         // Si vuelve tras una desconexion recupera su nido; si es nuevo, mira como espectador.
-        this.enviar(r, { t: 'inicio', indice: r.indice, nidos: this.nidos, semilla: this.semilla });
+        this.enviar(r, { t: 'inicio', indice: r.indice, nidos: this.nidos, semilla: this.semilla, mecanica: this.mecanica });
         const mapa = this.ev.mapaActual();
         if (mapa) this.enviar(r, mapa);
         if (this.pausado) this.enviar(r, { t: 'pausa', pausado: true });
@@ -244,7 +251,7 @@ export class SalaHost {
 export interface EventosCliente {
   estado(texto: string): void;
   jugadores(moderador: string, nombres: string[], enCurso: boolean): void;
-  inicio(indice: number, nidos: number, semilla: string): void;
+  inicio(indice: number, nidos: number, semilla: string, mecanica: number): void;
   binario(buf: ArrayBuffer): void;
   ping(ms: number): void;
   pausa(pausado: boolean): void;
@@ -316,7 +323,7 @@ export class SalaCliente {
           );
           break;
         case 'inicio':
-          this.ev.inicio(Number(m.indice), Number(m.nidos), String(m.semilla).slice(0, 8));
+          this.ev.inicio(Number(m.indice), Number(m.nidos), String(m.semilla).slice(0, 8), Number(m.mecanica) || 0);
           break;
         case 'pausa':
           this.ev.pausa(m.pausado === true);

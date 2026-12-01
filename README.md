@@ -19,7 +19,17 @@ con arte, nombre y textos propios.
    - **⛏ Excavar**: arrastra sobre la tierra para marcar túneles; tus obreras van y los excavan.
    - **🧽 Borrar**: quita tus marcas.
    - **🏠 Mi nido**: vuelve a tu nido.
+   - **+🐜 / +⚔**: la reina cría obreras (8 🍯) o soldados (15 🍯). Las obreras juntan comida solas.
+   - **🚩 Incursión**: tus soldados van al termitero más cercano. Pulsa otra vez para que vuelvan.
+   - **ℹ**: recuerda las reglas y la mecánica de rescate de la partida.
 5. El moderador puede **pausar** la partida y **expulsar** jugadores desde **👥 Jugadores**.
+
+### Objetivo
+- **Ganan** si destruyen todos los termiteros (en la superficie).
+- Tras 1 minuto de gracia, las termitas atacan en grupos cada vez más grandes y van por las reinas.
+- Si cae una reina, se activa la **mecánica de rescate** de la partida (una de 6, elegida al azar con bolsa
+  sin repetir). Hay 3 minutos para rescatarla; si no, ese jugador queda **eliminado** (modo exigente).
+- **Pierden** si cae la última reina en pie.
 
 Avisos:
 - En iPhone la conexión se corta al bloquear la pantalla; al volver se reconecta sola y recupera su nido.
@@ -57,5 +67,6 @@ Cada fusión en `main` se publica sola en GitHub Pages (`.github/workflows/pages
 1. ✅ Red: sala con código y medición de ping, jitter y pérdida.
 2. ✅ Simulación mínima: mapa con un nido por jugador, obreras que excavan.
 3. ✅ Cooperativo: moderador sin nido, órdenes desde los teléfonos, movimiento suave, zoom y arrastre táctil.
-4. Juego: reina, castas, combate, IA enemiga y las 6 mecánicas para revivir (bolsa aleatoria, modo exigente).
+4. ✅ Juego: comida, obreras y soldados, termitas con IA, combate, incursiones, victoria y derrota,
+   y las 6 mecánicas de rescate (bolsa aleatoria, modo exigente).
 5. Robustez: reconexión completa, guardado, migración de host, TURN, PWA y audio.

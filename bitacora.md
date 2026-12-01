@@ -13,6 +13,18 @@ Registro de decisiones y de ideas para implementar más adelante.
 | 2026-11-30 | Estilo visual: 2D con profundidad (opción A) mientras se completa el juego; 2.5D queda como opción futura. |
 | 2026-11-30 | El host es el moderador (jugador 0) y no tiene nido; quien quiera jugar entra desde su teléfono. |
 | 2026-11-30 | Publicación directa en `main` tras pasar las pruebas. |
+| 2026-12-01 | Enemigos: termiteros en la superficie (1 + nidos/2), 1 min de gracia, grupos que crecen cada 1.5 min. |
+| 2026-12-01 | Balance inicial: obrera 8 🍯, soldado 15 🍯, termitero 600 de vida, 40 hormigas por nido, rescate de 3 min. |
+
+## Balance medido (simulación sin jugadores reales)
+
+| Prueba | Resultado |
+|---|---|
+| 2 nidos sin hacer nada | Derrota a los ~6 min |
+| 2, 4 y 8 nidos con un bot sencillo (cría soldados e incursiona con 12) | Victoria entre ~4 y ~10 min |
+| Costo de simulación con 8 nidos | ~0.13 ms por tick (sobra margen) |
+
+Ajustar con lo que digan las partidas reales.
 
 ## Implementaciones futuras
 

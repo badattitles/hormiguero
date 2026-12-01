@@ -6,8 +6,14 @@
 
 import { SalaHost, SalaCliente, codigoAleatorio, type JugadorSala } from './red/sala.ts';
 import { Vista, type Modo } from './render/vista.ts';
-import { EstadoCliente, codificarMapa, type MensajeControl } from './compartido/protocolo.ts';
-import { COLORES_NIDO } from './compartido/mapa.ts';
+import {
+  EstadoCliente, codificarMapa, type MensajeControl, type ResumenPartida,
+  NIDO_VIVO, NIDO_CAIDO, NIDO_ELIMINADO, FASE_VICTORIA, FASE_DERROTA,
+} from './compartido/protocolo.ts';
+import { COLORES_NIDO, ANCHO, FILAS_SUPERFICIE } from './compartido/mapa.ts';
+import {
+  CASTAS, POBLACION_MAXIMA, mecanicaPorId, sacarMecanica, COSTO_JALEA, APORTE_RECETA, APORTE_POZO,
+} from './compartido/reglas.ts';
 import type { OrdenWorker } from './sim/worker.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -22,6 +28,7 @@ if (new URLSearchParams(location.search).has('depurar')) {
 
 const hex = (c: number): string => '#' + c.toString(16).padStart(6, '0');
 const colorNido = (i: number): string => hex(COLORES_NIDO[i % COLORES_NIDO.length]);
+const reloj = (s: number): string => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 
 function punto(i: number): HTMLSpanElement {
   const p = document.createElement('span');
@@ -52,10 +59,12 @@ function pintarLobby(moderador: string, nombres: string[]): void {
 }
 
 let cartelReloj: ReturnType<typeof setTimeout> | undefined;
-function cartel(texto: string, ms = 0): void {
+function cartel(texto: string, ms = 0, detalle = '', grande = false): void {
   const c = $('cartel');
   c.textContent = texto;
+  if (detalle) c.append(Object.assign(document.createElement('small'), { textContent: detalle }));
   c.hidden = !texto;
+  c.classList.toggle('grande', grande);
   clearTimeout(cartelReloj);
   if (ms) cartelReloj = setTimeout(() => { c.hidden = true; }, ms);
 }
@@ -81,19 +90,62 @@ async function entrarAlJuego(rol: string, color?: string): Promise<Vista> {
   return vista;
 }
 
+/** Avisos que ven todos: reinas caidas, rescates, eliminaciones y final de partida. */
+function vigilarEventos(nombre: (k: number) => string, alFinal: (r: ResumenPartida) => void): (r: ResumenPartida) => void {
+  let anterior: number[] = [];
+  let fase = 0;
+  return r => {
+    r.nidos.forEach((n, k) => {
+      const antes = anterior[k];
+      if (antes === undefined || antes === n.estado) return;
+      const mec = mecanicaPorId(r.mecanica);
+      if (n.estado === NIDO_CAIDO) cartel('👑 Cayó la reina de ' + nombre(k), 7000, mec ? mec.texto : '');
+      else if (n.estado === NIDO_VIVO && antes === NIDO_CAIDO) cartel('🎉 ¡Rescataron a la reina de ' + nombre(k) + '!', 5000);
+      else if (n.estado === NIDO_ELIMINADO) cartel('💀 ' + nombre(k) + ' quedó eliminado', 6000);
+    });
+    anterior = r.nidos.map(n => n.estado);
+    if (r.fase !== fase) {
+      fase = r.fase;
+      if (fase === FASE_VICTORIA) cartel('🏆 ¡Victoria!', 0, 'Destruyeron todos los termiteros.', true);
+      else if (fase === FASE_DERROTA) cartel('🪦 Derrota', 0, 'Cayeron todas las reinas.', true);
+      alFinal(r);
+    }
+    // Linea de alerta con los rescates en curso.
+    const rescates = r.nidos
+      .map((n, k) => n.estado === NIDO_CAIDO ? '🆘 ' + nombre(k) + ' ' + reloj(n.segundos) + ' · ' + n.progreso + '%' : '')
+      .filter(Boolean);
+    $('hudAlerta').textContent = rescates.join('   ');
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Moderador (host)
 // ---------------------------------------------------------------------------
 
-async function crearSala(nombre: string): Promise<void> {
+const CLAVE_BOLSA = 'hormiguero-bolsa';
+
+function elegirMecanica(jugadores: number): number {
+  let bolsa: number[] = [];
+  try { bolsa = JSON.parse(localStorage.getItem(CLAVE_BOLSA) ?? '[]'); } catch { bolsa = []; }
+  if (!Array.isArray(bolsa) || !bolsa.every(n => Number.isInteger(n) && n >= 1 && n <= 6)) bolsa = [];
+  const azar = (): number => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+  const id = sacarMecanica(bolsa, jugadores, azar);
+  try { localStorage.setItem(CLAVE_BOLSA, JSON.stringify(bolsa)); } catch { /* sin almacenamiento: no pasa nada */ }
+  return id;
+}
+
+async function crearSala(nombreModerador: string): Promise<void> {
   const worker = new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' });
   const ordenar = (o: OrdenWorker): void => worker.postMessage(o);
   let listaActual: JugadorSala[] = [];
+  const nombresNidos: string[] = [];
+  const nombre = (k: number): string => nombresNidos[k] ?? 'Nido ' + (k + 1);
 
-  const sala = new SalaHost(nombre, {
+  const sala = new SalaHost(nombreModerador, {
     estado,
     jugadores: lista => {
       listaActual = lista;
+      for (const j of lista) if (j.indice >= 0) nombresNidos[j.indice] = j.nombre;
       if (!sala.enCurso) {
         pintarLobby(sala.moderador, lista.map(j => j.nombre));
         $<HTMLButtonElement>('empezar').disabled = lista.length === 0;
@@ -103,6 +155,7 @@ async function crearSala(nombre: string): Promise<void> {
     mapaActual: () => (est.tieneMapa ? codificarMapa(est.tick, est.celdas) : null),
     orden: (nido, m: MensajeControl) => {
       if (m.t === 'marcar') ordenar({ t: 'marcar', celdas: m.celdas, nido, poner: m.poner === true });
+      else if (m.t === 'criar' || m.t === 'incursion' || m.t === 'ayudar' || m.t === 'aportar') ordenar({ t: 'orden', nido, orden: m });
     },
   });
 
@@ -125,10 +178,28 @@ async function crearSala(nombre: string): Promise<void> {
     }
   }
 
+  const eventos = vigilarEventos(nombre, () => { /* la partida queda congelada; el moderador puede crear otra */ });
+  let ultimoResumen = 0;
   worker.onmessage = (ev: MessageEvent) => {
     const buf = ev.data as ArrayBuffer;
     est.aplicar(buf);
     sala.difundir(buf);
+    if (sala.enCurso && performance.now() - ultimoResumen > 500) {
+      ultimoResumen = performance.now();
+      const r = est.resumen;
+      eventos(r);
+      // Resumen de cada nido para el moderador.
+      const cont = $('hudRecursos');
+      cont.className = 'resumenNidos';
+      cont.replaceChildren(...r.nidos.map((n, k) => {
+        const s = document.createElement('span');
+        const icono = n.estado === NIDO_VIVO ? '' : n.estado === NIDO_CAIDO ? '🆘' : '💀';
+        s.append(punto(k), ' ' + nombre(k) + ' ' + icono + ' 🍯' + n.comida + ' 🐜' + n.obreras + ' ⚔' + n.soldados);
+        return s;
+      }), Object.assign(document.createElement('span'), {
+        textContent: '🏚 ' + r.basesVivas + ' termiteros · 🪲 ' + r.enemigos + (r.mecanica === 3 ? ' · 🏦 ' + r.pozo : ''),
+      }));
+    }
   };
   worker.onerror = e => estado('Error en la simulacion: ' + e.message);
 
@@ -140,11 +211,14 @@ async function crearSala(nombre: string): Promise<void> {
 
   $('empezar').onclick = async () => {
     const semilla = codigoAleatorio();
-    const nidos = sala.iniciar(semilla);
+    const mecanica = elegirMecanica(sala.jugadoresConNido());
+    const nidos = sala.iniciar(semilla, mecanica);
     if (!nidos) { estado('Hace falta al menos un jugador.'); return; }
-    ordenar({ t: 'iniciar', nidos, semilla });
-    await entrarAlJuego('Moderador · ' + nidos + (nidos === 1 ? ' nido' : ' nidos') + ' · semilla ' + semilla);
+    ordenar({ t: 'iniciar', nidos, semilla, mecanica });
+    const mec = mecanicaPorId(mecanica)!;
+    await entrarAlJuego('Moderador · semilla ' + semilla + ' · rescate: ' + mec.nombre);
     $('controlesModerador').hidden = false;
+    cartel('🎲 Rescate de esta partida: ' + mec.nombre, 9000, mec.texto);
     estado('Rueda: zoom. Arrastrar: mover la camara.');
   };
 
@@ -170,39 +244,53 @@ async function crearSala(nombre: string): Promise<void> {
 // Telefono (jugador)
 // ---------------------------------------------------------------------------
 
-async function unirse(nombre: string, codigo: string): Promise<void> {
+async function unirse(nombreJugador: string, codigo: string): Promise<void> {
   let enJuego = false;
   let miNido = -1;
   let nidos = 1;
+  let mecanica = 0;
+  let nombresNidos: string[] = [];
+  const nombre = (k: number): string => (k === miNido ? 'tu nido' : nombresNidos[k] || 'Nido ' + (k + 1));
 
   const centrarMiNido = (): void => {
     if (!vista || miNido < 0) return;
     // Misma formula con la que la simulacion reparte los nidos a lo ancho del mapa.
-    vista.centrarEn(Math.floor(((miNido + 0.5) * 96) / nidos), 14, 3);
+    vista.centrarEn(Math.floor(((miNido + 0.5) * ANCHO) / nidos), FILAS_SUPERFICIE + 8, 3);
   };
 
-  const sala = new SalaCliente(nombre, {
+  const sala = new SalaCliente(nombreJugador, {
     estado,
-    jugadores: (moderador, nombres, enCurso) => { if (!enCurso) pintarLobby(moderador, nombres); },
-    inicio: async (indice, n) => {
+    jugadores: (moderador, nombres, enCurso) => {
+      if (!enCurso) pintarLobby(moderador, nombres);
+      else nombresNidos = nombres;
+    },
+    inicio: async (indice, n, _semilla, mec) => {
       const primeraVez = !enJuego;
       enJuego = true;
       miNido = indice;
       nidos = Math.max(1, n);
+      mecanica = mec;
       const v = await entrarAlJuego(
-        indice >= 0 ? 'Nido ' + (indice + 1) + ' de ' + nidos : 'Espectador',
+        indice >= 0 ? 'Nido ' + (indice + 1) : 'Espectador',
         indice >= 0 ? colorNido(indice) : undefined,
       );
       if (indice >= 0) {
         $('barraJugador').hidden = false;
+        $('btnAportar').hidden = mecanica !== 3;
         v.onMarcar = (celdas, poner) => sala.enviar({ t: 'marcar', celdas, poner });
         if (primeraVez) {
-          cartel('Toca ⛏ Excavar y arrastra sobre la tierra para abrir túneles', 6000);
           centrarMiNido();
+          const m = mecanicaPorId(mecanica);
+          cartel('Toca ⛏ Excavar y arrastra sobre la tierra', 9000,
+            'Tus obreras juntan 🍯 solas. Cría soldados para defender a tu reina y lanza 🚩 Incursión para destruir los termiteros.'
+            + (m ? ' Rescate de esta partida: ' + m.nombre + '.' : ''));
         }
       }
     },
-    binario: buf => { est.aplicar(buf); },
+    binario: buf => {
+      est.aplicar(buf);
+      actualizarJugador();
+    },
     ping: ms => { $('hudPing').textContent = ms.toFixed(0) + ' ms'; },
     pausa: p => cartel(p ? '⏸ El moderador pausó la partida' : ''),
     expulsado: () => {
@@ -216,7 +304,44 @@ async function unirse(nombre: string, codigo: string): Promise<void> {
     },
   });
 
-  // Barra de modos del jugador.
+  const eventos = vigilarEventos(nombre, () => { $('barraJugador').hidden = true; });
+  let ultimo = 0;
+  function actualizarJugador(): void {
+    const ahora = performance.now();
+    if (ahora - ultimo < 250) return;
+    ultimo = ahora;
+    const r = est.resumen;
+    eventos(r);
+    const yo = miNido >= 0 ? r.nidos[miNido] : undefined;
+    if (!yo) return;
+    const pobl = yo.obreras + yo.soldados;
+    $('hudRecursos').textContent = '🍯 ' + yo.comida + '  🐜 ' + yo.obreras + '  ⚔ ' + yo.soldados
+      + (yo.cola ? '  ⏳' + yo.cola : '') + (yo.estado === NIDO_VIVO ? '  👑 ' + yo.vidaReina + '%' : '')
+      + (r.mecanica === 3 ? '  🏦 ' + r.pozo + '/' + r.costoRescate : '');
+    const vivo = yo.estado === NIDO_VIVO;
+    const lleno = pobl + yo.cola >= POBLACION_MAXIMA;
+    $<HTMLButtonElement>('btnObrera').disabled = !vivo || lleno || yo.comida < CASTAS.obrera.costo;
+    $<HTMLButtonElement>('btnSoldado').disabled = !vivo || lleno || yo.comida < CASTAS.soldado.costo;
+    $<HTMLButtonElement>('btnAportar').disabled = yo.estado === NIDO_ELIMINADO || yo.comida < APORTE_POZO;
+    $('btnIncursion').classList.toggle('encendido', yo.incursion);
+    $('btnIncursion').textContent = yo.incursion ? '🚩 Volver a casa' : '🚩 Incursión';
+    // Ayudar: solo en las mecanicas 2 y 4, cuando hay un aliado caido.
+    const caido = r.nidos.findIndex((n, k) => k !== miNido && n.estado === NIDO_CAIDO);
+    const costo = r.mecanica === 2 ? COSTO_JALEA : APORTE_RECETA;
+    const ayuda = vivo && caido >= 0 && (r.mecanica === 2 || r.mecanica === 4);
+    $('btnAyudar').hidden = !ayuda;
+    if (ayuda) {
+      $('btnAyudar').textContent = '🆘 Ayudar a ' + nombre(caido) + ' (' + costo + '🍯)';
+      $('btnAyudar').dataset.nido = String(caido);
+      $<HTMLButtonElement>('btnAyudar').disabled = yo.comida < costo;
+    }
+    if (yo.estado === NIDO_ELIMINADO) {
+      $('barraJugador').hidden = true;
+      $('hudRol').textContent = 'Eliminado · ahora miras';
+    }
+  }
+
+  // Barra del jugador.
   for (const b of document.querySelectorAll<HTMLButtonElement>('#barraJugador [data-modo]')) {
     b.onclick = () => {
       if (vista) vista.modo = b.dataset.modo as Modo;
@@ -224,6 +349,20 @@ async function unirse(nombre: string, codigo: string): Promise<void> {
     };
   }
   $('btnMiNido').onclick = centrarMiNido;
+  $('btnInfo').onclick = () => {
+    const m = mecanicaPorId(mecanica);
+    cartel('Cómo se juega', 12000,
+      '⛏ marca túneles · 🍯 lo juntan tus obreras · +🐜 y +⚔ crían hormigas · 🚩 manda a tus soldados contra el termitero más cercano. '
+      + 'Ganan si destruyen todos los termiteros. ' + (m ? 'Rescate: ' + m.texto : ''));
+  };
+  $('btnObrera').onclick = () => sala.enviar({ t: 'criar', casta: 'obrera' });
+  $('btnSoldado').onclick = () => sala.enviar({ t: 'criar', casta: 'soldado' });
+  $('btnIncursion').onclick = () => {
+    const activa = !(miNido >= 0 && est.resumen.nidos[miNido]?.incursion);
+    sala.enviar({ t: 'incursion', activa });
+  };
+  $('btnAportar').onclick = () => sala.enviar({ t: 'aportar' });
+  $('btnAyudar').onclick = () => sala.enviar({ t: 'ayudar', nido: Number($('btnAyudar').dataset.nido) });
 
   estado('Buscando la sala...');
   mostrarLobby(codigo, false);

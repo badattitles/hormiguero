@@ -14,6 +14,8 @@
   <span>Sala <b id="hudSala"></b></span>
   <span id="hudRol"></span>
   <span id="hudPing"></span>
+  <span id="hudRecursos"></span>
+  <span id="hudAlerta"></span>
   <span id="controlesModerador" hidden>
     <button id="btnPausa" type="button">⏸ Pausar</button>
     <button id="btnJugadores" type="button">👥 Jugadores</button>
@@ -28,10 +30,20 @@
 </section>
 
 <nav id="barraJugador" hidden>
-  <button type="button" data-modo="mover" class="activo">✋ Mover</button>
-  <button type="button" data-modo="excavar">⛏ Excavar</button>
-  <button type="button" data-modo="borrar">🧽 Borrar</button>
-  <button type="button" id="btnMiNido">🏠 Mi nido</button>
+  <div class="fila">
+    <button type="button" data-modo="mover" class="activo">✋ Mover</button>
+    <button type="button" data-modo="excavar">⛏ Excavar</button>
+    <button type="button" data-modo="borrar">🧽 Borrar</button>
+    <button type="button" id="btnMiNido">🏠</button>
+    <button type="button" id="btnInfo">ℹ</button>
+  </div>
+  <div class="fila">
+    <button type="button" id="btnObrera">+🐜 8</button>
+    <button type="button" id="btnSoldado">+⚔ 15</button>
+    <button type="button" id="btnIncursion">🚩 Incursión</button>
+    <button type="button" id="btnAportar" hidden>🏦 +10</button>
+    <button type="button" id="btnAyudar" class="urgente" hidden>🆘 Ayudar</button>
+  </div>
 </nav>
 
 <div id="cartel" hidden></div>

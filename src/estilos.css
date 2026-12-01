@@ -71,3 +71,19 @@ button.secundario { background: #4a3527; }
   background: rgba(27, 20, 16, .9); border: 1px solid #6b4f3a; border-radius: 12px;
   padding: 14px 22px; font-size: 1.3rem; font-weight: 700; text-align: center; pointer-events: none;
 }
+
+#barraJugador { flex-direction: column; align-items: center; gap: 4px; }
+#barraJugador .fila { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+#barraJugador button.encendido { background: #a33b2b; }
+#barraJugador button.urgente { background: #d9534f; animation: latido 1s infinite; }
+#barraJugador button:disabled { opacity: .4; }
+@keyframes latido { 50% { transform: scale(1.06); } }
+#hudAlerta { color: #ff9a8a; font-weight: 600; }
+#hudRecursos { font-variant-numeric: tabular-nums; }
+.resumenNidos span { margin-right: 10px; white-space: nowrap; }
+#cartel.grande { font-size: 2rem; pointer-events: auto; }
+#cartel small { display: block; font-size: .9rem; font-weight: 400; margin-top: 6px; opacity: .85; }
+@media (max-height: 420px) {
+  #barraJugador button { padding: 5px 9px; font-size: .85rem; }
+  #hud { font-size: .78rem; }
+}
