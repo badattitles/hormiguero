@@ -26,6 +26,19 @@ Registro de decisiones y de ideas para implementar más adelante.
 
 Ajustar con lo que digan las partidas reales.
 
+## Pendientes que dependen de Oliver
+
+- **Servidor TURN** (relay para quien no logre conectarse, típico con datos móviles por CGNAT).
+  Solo hace falta si alguien no puede entrar. Requiere crear una cuenta gratuita en un servicio de TURN
+  y pasar las credenciales; no se agrega hasta que haga falta.
+
+## Decisiones de robustez (Hito 5)
+
+- **Sin migración de host:** con el moderador fijo en el PC por cable no hace falta. Si el PC se cae, la partida
+  guardada (cada 15 s) se reanuda con el mismo código de sala.
+- **Pantalla encendida** con Wake Lock durante la partida, para evitar los cortes de iOS al bloquearse.
+- **Recuperar nido por nombre** si un jugador recarga la página o entra desde otra sesión.
+
 ## Implementaciones futuras
 
 ### Moderador automático

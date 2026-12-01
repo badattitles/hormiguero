@@ -1,7 +1,7 @@
 // Web Worker del host: corre la simulacion a 20 ticks/s sin trabar la pantalla
 // y entrega un snapshot binario cada 2 ticks (10 por segundo).
 
-import { Mundo, TICKS_POR_SEGUNDO } from './mundo.ts';
+import { Mundo, TICKS_POR_SEGUNDO, type GuardadoMundo } from './mundo.ts';
 import { codificarMapa } from '../compartido/protocolo.ts';
 import { MAX_NIDOS } from '../compartido/mapa.ts';
 import type { MensajeControl } from '../compartido/protocolo.ts';
@@ -13,7 +13,12 @@ export type OrdenWorker =
   | { t: 'iniciar'; nidos: number; semilla: string; mecanica: number }
   | { t: 'marcar'; celdas: number[]; nido: number; poner: boolean }
   | { t: 'orden'; nido: number; orden: MensajeControl }
-  | { t: 'pausar'; pausado: boolean };
+  | { t: 'pausar'; pausado: boolean }
+  | { t: 'restaurar'; guardado: GuardadoMundo; semilla: string }
+  | { t: 'exportar' };
+
+/** Mensajes del worker que no son binarios. */
+export type AvisoWorker = { t: 'guardado'; guardado: GuardadoMundo } | { t: 'error'; texto: string };
 
 const ctx = self as unknown as Worker;
 let mundo: Mundo | null = null;
@@ -43,14 +48,25 @@ function bucle(): void {
 ctx.addEventListener('message', (ev: MessageEvent) => {
   const m = ev.data as OrdenWorker;
   if (!m || typeof m !== 'object') return;
-  if (m.t === 'iniciar') {
-    const nidos = Math.min(MAX_NIDOS, Math.max(1, Math.floor(Number(m.nidos) || 1)));
-    mundo = new Mundo(nidos, String(m.semilla), Number(m.mecanica));
+  if (m.t === 'iniciar' || m.t === 'restaurar') {
+    try {
+      if (m.t === 'iniciar') {
+        const nidos = Math.min(MAX_NIDOS, Math.max(1, Math.floor(Number(m.nidos) || 1)));
+        mundo = new Mundo(nidos, String(m.semilla), Number(m.mecanica));
+      } else {
+        mundo = Mundo.importar(m.guardado, String(m.semilla));
+      }
+    } catch (e) {
+      ctx.postMessage({ t: 'error', texto: (e as Error).message } satisfies AvisoWorker);
+      return;
+    }
     enviar(codificarMapa(mundo.tick, mundo.celdas));
     enviar(mundo.snapshot());
     siguiente = performance.now() + TICK_MS;
     clearInterval(reloj);
     reloj = setInterval(bucle, TICK_MS / 2);
+  } else if (m.t === 'exportar' && mundo) {
+    ctx.postMessage({ t: 'guardado', guardado: mundo.exportar() } satisfies AvisoWorker);
   } else if (m.t === 'marcar' && mundo) {
     mundo.marcar(m.celdas, m.nido, m.poner === true);
   } else if (m.t === 'orden' && mundo && m.orden && typeof m.orden === 'object') {

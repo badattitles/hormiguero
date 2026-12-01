@@ -32,7 +32,13 @@ con arte, nombre y textos propios.
 - **Pierden** si cae la última reina en pie.
 
 Avisos:
-- En iPhone la conexión se corta al bloquear la pantalla; al volver se reconecta sola y recupera su nido.
+- Durante la partida la pantalla del teléfono no se apaga sola. Si igual se bloquea o cambias de app,
+  al volver se reconecta sola y recupera su nido.
+- Si un jugador recarga la página, que vuelva a entrar **con el mismo nombre** para recuperar su nido.
+- La partida se guarda sola cada 15 s en el PC del moderador. Si se cierra la pestaña, al volver a abrir
+  aparece **▶ Reanudar**: la sala conserva el código y los teléfonos se reconectan solos.
+- Se puede instalar como app: en iPhone, *Compartir → Agregar a inicio*; en Android, *Instalar app*.
+- 🔊 activa o silencia los sonidos (en iPhone suenan después del primer toque).
 - El moderador debe dejar la pestaña visible: algunos navegadores frenan las pestañas ocultas.
 - La roca no se excava: las marcas sobre roca se ignoran y hay que rodearla.
 
@@ -69,4 +75,5 @@ Cada fusión en `main` se publica sola en GitHub Pages (`.github/workflows/pages
 3. ✅ Cooperativo: moderador sin nido, órdenes desde los teléfonos, movimiento suave, zoom y arrastre táctil.
 4. ✅ Juego: comida, obreras y soldados, termitas con IA, combate, incursiones, victoria y derrota,
    y las 6 mecánicas de rescate (bolsa aleatoria, modo exigente).
-5. Robustez: reconexión completa, guardado, migración de host, TURN, PWA y audio.
+5. ✅ Robustez: pantalla siempre encendida, reconexión por nombre, guardado y reanudación, app instalable y sonidos.
+   Pendiente solo si hace falta: servidor TURN (ver `bitacora.md`).

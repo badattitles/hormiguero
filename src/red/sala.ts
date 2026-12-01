@@ -90,6 +90,8 @@ export class SalaHost {
   private readonly remotos = new Map<string, Remoto>();
   /** Nido de cada jugador por su ID de PeerJS, para devolverselo si se reconecta. */
   private readonly nidoPorPeer = new Map<string, number>();
+  /** Nombre del jugador de cada nido, para devolverle su nido si vuelve con otra sesion. */
+  nombresNidos: string[] = [];
   private readonly expulsados = new Set<string>();
   private readonly ev: EventosHost;
 
@@ -98,22 +100,39 @@ export class SalaHost {
     this.ev = eventos;
   }
 
-  crear(): Promise<string> {
+  /**
+   * Abre la sala. Con `codigoFijo` intenta recuperar el mismo codigo (al reanudar una partida
+   * guardada, para que los telefonos se reconecten solos); si sigue ocupado, usa uno nuevo.
+   */
+  crear(codigoFijo?: string): Promise<string> {
     return new Promise((resolver, rechazar) => {
-      const intentar = (quedan: number): void => {
-        this.codigo = codigoAleatorio();
+      const intentar = (quedan: number, fijos: number): void => {
+        this.codigo = codigoFijo && fijos > 0 ? codigoFijo : codigoAleatorio();
         const peer = new Peer(PREFIJO + this.codigo, opcionesPeer());
         peer.on('open', () => resolver(this.codigo));
         peer.on('connection', conn => this.recibir(conn));
         peer.on('disconnected', () => reconectarSenal(peer));
         peer.on('error', e => {
-          if (e.type === 'unavailable-id' && quedan > 0) { peer.destroy(); intentar(quedan - 1); }
-          else if (!peer.open) rechazar(new Error(e.type));
+          if (e.type === 'unavailable-id' && quedan > 0) {
+            peer.destroy();
+            // El codigo anterior puede tardar unos segundos en liberarse.
+            if (codigoFijo && fijos > 1) { this.ev.estado('Recuperando el codigo de sala ' + codigoFijo + '...'); setTimeout(() => intentar(quedan, fijos - 1), 3000); }
+            else intentar(quedan - 1, 0);
+          } else if (!peer.open) rechazar(new Error(e.type));
           else this.ev.estado('Aviso de red: ' + e.type);
         });
       };
-      intentar(5);
+      intentar(5, codigoFijo ? 6 : 0);
     });
+  }
+
+  /** Retoma una partida guardada: los jugadores recuperan su nido al volver con el mismo nombre. */
+  restaurar(semilla: string, mecanica: number, nombresNidos: string[]): void {
+    this.enCurso = true;
+    this.semilla = semilla;
+    this.mecanica = mecanica;
+    this.nidos = nombresNidos.length;
+    this.nombresNidos = [...nombresNidos];
   }
 
   lista(): JugadorSala[] {
@@ -134,7 +153,7 @@ export class SalaHost {
     let i = 0;
     for (const [id, r] of this.remotos) {
       r.indice = i < MAX_JUGADORES ? i++ : -1;
-      if (r.indice >= 0) this.nidoPorPeer.set(id, r.indice);
+      if (r.indice >= 0) { this.nidoPorPeer.set(id, r.indice); this.nombresNidos[r.indice] = r.nombre; }
     }
     this.nidos = i;
     for (const r of this.remotos.values()) this.enviar(r, { t: 'inicio', indice: r.indice, nidos: this.nidos, semilla, mecanica });
@@ -190,6 +209,12 @@ export class SalaHost {
         fichas: ORDENES_POR_SEGUNDO,
         ultimaRecarga: performance.now(),
       };
+      // Si recargo la pagina (otra sesion) pero vuelve con el mismo nombre, recupera su nido libre.
+      if (this.enCurso && r.indice < 0) {
+        const ocupados = new Set([...this.remotos.values()].map(x => x.indice));
+        const k = this.nombresNidos.findIndex((n, i) => n === r.nombre && !ocupados.has(i));
+        if (k >= 0) { r.indice = k; this.nidoPorPeer.set(conn.peer, k); }
+      }
       this.remotos.set(conn.peer, r);
       this.ev.estado(r.nombre + (anterior ? ' volvio.' : ' se unio.'));
       this.avisarLobby();

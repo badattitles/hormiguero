@@ -87,6 +87,24 @@ export interface Nido {
   restos: Ser | null;
 }
 
+/** Partida guardada: solo datos simples, para guardarla en el navegador del moderador. */
+export interface GuardadoMundo {
+  version: 1;
+  numNidos: number;
+  mecanica: number;
+  tick: number;
+  fase: number;
+  pozo: number;
+  rescates: number;
+  termitasCreadas: number;
+  sigId: number;
+  celdas: number[];
+  progreso: number[];
+  comidaCelda: number[];
+  seres: Array<Omit<Ser, 'lleva' | 'portador'> & { lleva: number; portador: number }>;
+  nidos: Array<Omit<Nido, 'reina' | 'capullo' | 'restos' | 'aportes'> & { reina: number; capullo: number; restos: number; aportes: number[] }>;
+}
+
 /** Generador pseudoaleatorio con semilla (mulberry32), para poder repetir una partida. */
 export function crearRng(semilla: string): () => number {
   let h = 2166136261;
@@ -145,6 +163,68 @@ export class Mundo {
       this.camposNido.push(new Int16Array(ANCHO * ALTO).fill(INF));
     }
     this.generar();
+  }
+
+  // ---------- Guardado ----------
+
+  exportar(): GuardadoMundo {
+    const id = (x: Ser | null): number => (x ? x.id : 0);
+    return {
+      version: 1,
+      numNidos: this.numNidos,
+      mecanica: this.mecanica,
+      tick: this.tick,
+      fase: this.fase,
+      pozo: this.pozo,
+      rescates: this.rescates,
+      termitasCreadas: this.termitasCreadas,
+      sigId: this.sigId,
+      celdas: Array.from(this.celdas),
+      progreso: Array.from(this.progreso),
+      comidaCelda: Array.from(this.comidaCelda),
+      seres: this.seres.filter(x => !x.muerto).map(x => ({ ...x, lleva: id(x.lleva), portador: id(x.portador) })),
+      nidos: this.nidos.map(n => ({
+        ...n, cola: [...n.cola], reina: id(n.reina), capullo: id(n.capullo), restos: id(n.restos), aportes: [...n.aportes],
+      })),
+    };
+  }
+
+  /** Reconstruye una partida guardada. Lanza un error si los datos no son validos. */
+  static importar(g: GuardadoMundo, semilla: string): Mundo {
+    if (!g || g.version !== 1 || !Array.isArray(g.celdas) || g.celdas.length !== ANCHO * ALTO) throw new Error('guardado invalido');
+    const m = new Mundo(g.numNidos, semilla + ':' + g.tick, g.mecanica);
+    m.celdas.set(g.celdas);
+    m.progreso.set(g.progreso);
+    m.comidaCelda.set(g.comidaCelda);
+    m.tick = g.tick;
+    m.fase = g.fase;
+    m.pozo = g.pozo;
+    m.rescates = g.rescates;
+    m.termitasCreadas = g.termitasCreadas;
+    m.sigId = g.sigId;
+    m.seres.length = 0;
+    const porId = new Map<number, Ser>();
+    for (const x of g.seres) {
+      const s: Ser = { ...x, lleva: null, portador: null, muerto: false, silencio: false };
+      m.seres.push(s);
+      porId.set(s.id, s);
+    }
+    for (const x of g.seres) {
+      const s = porId.get(x.id)!;
+      s.lleva = porId.get(x.lleva) ?? null;
+      s.portador = porId.get(x.portador) ?? null;
+    }
+    m.nidos.length = 0;
+    for (const n of g.nidos) {
+      m.nidos.push({
+        ...n, cola: [...n.cola],
+        reina: porId.get(n.reina) ?? null, capullo: porId.get(n.capullo) ?? null, restos: porId.get(n.restos) ?? null,
+        aportes: new Set(n.aportes),
+      });
+    }
+    m.nidoSucio = m.comidaSucia = m.basesSucias = true;
+    m.trabajoSucio.fill(true);
+    return m;
   }
 
   // ---------- Consultas ----------

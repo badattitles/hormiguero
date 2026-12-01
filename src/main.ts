@@ -14,7 +14,23 @@ import { COLORES_NIDO, ANCHO, FILAS_SUPERFICIE } from './compartido/mapa.ts';
 import {
   CASTAS, POBLACION_MAXIMA, mecanicaPorId, sacarMecanica, COSTO_JALEA, APORTE_RECETA, APORTE_POZO,
 } from './compartido/reglas.ts';
-import type { OrdenWorker } from './sim/worker.ts';
+import type { OrdenWorker, AvisoWorker } from './sim/worker.ts';
+import type { GuardadoMundo } from './sim/mundo.ts';
+import { sonidos, alternarSonido, sonidoActivo } from './sonido.ts';
+
+// App instalable: guarda los archivos para abrir rapido (solo en la version publicada).
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  navigator.serviceWorker.register('./sw.js').catch(() => { /* sin service worker tambien funciona */ });
+}
+
+/** Mantiene la pantalla encendida durante la partida (evita que el iPhone se bloquee y corte la conexion). */
+let bloqueoPantalla: WakeLockSentinel | null = null;
+async function mantenerDespierto(): Promise<void> {
+  if (!document.body.classList.contains('jugando') || document.visibilityState !== 'visible') return;
+  if (bloqueoPantalla && !bloqueoPantalla.released) return;
+  try { bloqueoPantalla = await navigator.wakeLock?.request('screen') ?? null; } catch { /* no soportado o sin permiso */ }
+}
+document.addEventListener('visibilitychange', () => { void mantenerDespierto(); });
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 const estado = (t: string): void => { $('estado').textContent = t; $('hudEstado').textContent = t; };
@@ -73,6 +89,7 @@ async function entrarAlJuego(rol: string, color?: string): Promise<Vista> {
   $('portada').hidden = true;
   $('hud').hidden = false;
   document.body.classList.add('jugando');
+  void mantenerDespierto();
   $('hudRol').textContent = rol;
   if (color) $('hudRol').style.color = color;
   if (!vista) {
@@ -99,15 +116,15 @@ function vigilarEventos(nombre: (k: number) => string, alFinal: (r: ResumenParti
       const antes = anterior[k];
       if (antes === undefined || antes === n.estado) return;
       const mec = mecanicaPorId(r.mecanica);
-      if (n.estado === NIDO_CAIDO) cartel('👑 Cayó la reina de ' + nombre(k), 7000, mec ? mec.texto : '');
-      else if (n.estado === NIDO_VIVO && antes === NIDO_CAIDO) cartel('🎉 ¡Rescataron a la reina de ' + nombre(k) + '!', 5000);
-      else if (n.estado === NIDO_ELIMINADO) cartel('💀 ' + nombre(k) + ' quedó eliminado', 6000);
+      if (n.estado === NIDO_CAIDO) { cartel('👑 Cayó la reina de ' + nombre(k), 7000, mec ? mec.texto : ''); sonidos.reinaCaida(); }
+      else if (n.estado === NIDO_VIVO && antes === NIDO_CAIDO) { cartel('🎉 ¡Rescataron a la reina de ' + nombre(k) + '!', 5000); sonidos.rescate(); }
+      else if (n.estado === NIDO_ELIMINADO) { cartel('💀 ' + nombre(k) + ' quedó eliminado', 6000); sonidos.eliminado(); }
     });
     anterior = r.nidos.map(n => n.estado);
     if (r.fase !== fase) {
       fase = r.fase;
-      if (fase === FASE_VICTORIA) cartel('🏆 ¡Victoria!', 0, 'Destruyeron todos los termiteros.', true);
-      else if (fase === FASE_DERROTA) cartel('🪦 Derrota', 0, 'Cayeron todas las reinas.', true);
+      if (fase === FASE_VICTORIA) { cartel('🏆 ¡Victoria!', 0, 'Destruyeron todos los termiteros.', true); sonidos.victoria(); }
+      else if (fase === FASE_DERROTA) { cartel('🪦 Derrota', 0, 'Cayeron todas las reinas.', true); sonidos.derrota(); }
       alFinal(r);
     }
     // Linea de alerta con los rescates en curso.
@@ -123,6 +140,30 @@ function vigilarEventos(nombre: (k: number) => string, alFinal: (r: ResumenParti
 // ---------------------------------------------------------------------------
 
 const CLAVE_BOLSA = 'hormiguero-bolsa';
+const CLAVE_PARTIDA = 'hormiguero-partida';
+/** Una partida guardada vale por 12 horas. */
+const VIGENCIA_GUARDADO = 12 * 3600 * 1000;
+
+interface PartidaGuardada {
+  codigo: string;
+  semilla: string;
+  mecanica: number;
+  moderador: string;
+  nombresNidos: string[];
+  fecha: number;
+  mundo: GuardadoMundo;
+}
+
+function leerPartida(): PartidaGuardada | null {
+  try {
+    const p = JSON.parse(localStorage.getItem(CLAVE_PARTIDA) ?? 'null') as PartidaGuardada | null;
+    if (!p || !p.mundo || Date.now() - p.fecha > VIGENCIA_GUARDADO) return null;
+    return p;
+  } catch { return null; }
+}
+function borrarPartida(): void {
+  try { localStorage.removeItem(CLAVE_PARTIDA); } catch { /* ignorar */ }
+}
 
 function elegirMecanica(jugadores: number): number {
   let bolsa: number[] = [];
@@ -134,7 +175,7 @@ function elegirMecanica(jugadores: number): number {
   return id;
 }
 
-async function crearSala(nombreModerador: string): Promise<void> {
+async function crearSala(nombreModerador: string, reanudar: PartidaGuardada | null = null): Promise<void> {
   const worker = new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' });
   const ordenar = (o: OrdenWorker): void => worker.postMessage(o);
   let listaActual: JugadorSala[] = [];
@@ -178,10 +219,25 @@ async function crearSala(nombreModerador: string): Promise<void> {
     }
   }
 
-  const eventos = vigilarEventos(nombre, () => { /* la partida queda congelada; el moderador puede crear otra */ });
+  // Al terminar, la partida queda congelada y ya no se guarda.
+  const eventos = vigilarEventos(nombre, () => { borrarPartida(); clearInterval(autoguardado); });
+  // Guardado automatico cada 15 s, por si se cierra o se reinicia el PC del moderador.
+  const autoguardado = setInterval(() => { if (sala.enCurso && !sala.pausado) ordenar({ t: 'exportar' }); }, 15000);
   let ultimoResumen = 0;
   worker.onmessage = (ev: MessageEvent) => {
-    const buf = ev.data as ArrayBuffer;
+    if (!(ev.data instanceof ArrayBuffer)) {
+      const aviso = ev.data as AvisoWorker;
+      if (aviso.t === 'error') estado('No se pudo cargar la partida: ' + aviso.texto);
+      else if (aviso.t === 'guardado' && sala.enCurso) {
+        const p: PartidaGuardada = {
+          codigo: sala.codigo, semilla: sala.semilla, mecanica: sala.mecanica, moderador: sala.moderador,
+          nombresNidos: sala.nombresNidos, fecha: Date.now(), mundo: aviso.guardado,
+        };
+        try { localStorage.setItem(CLAVE_PARTIDA, JSON.stringify(p)); } catch { /* sin espacio: seguimos sin guardar */ }
+      }
+      return;
+    }
+    const buf = ev.data;
     est.aplicar(buf);
     sala.difundir(buf);
     if (sala.enCurso && performance.now() - ultimoResumen > 500) {
@@ -203,6 +259,24 @@ async function crearSala(nombreModerador: string): Promise<void> {
   };
   worker.onerror = e => estado('Error en la simulacion: ' + e.message);
 
+  if (reanudar) {
+    estado('Reabriendo la sala ' + reanudar.codigo + '...');
+    const codigo = await sala.crear(reanudar.codigo);
+    $('hudSala').textContent = codigo;
+    sala.restaurar(reanudar.semilla, reanudar.mecanica, reanudar.nombresNidos);
+    reanudar.nombresNidos.forEach((n, k) => { nombresNidos[k] = n; });
+    ordenar({ t: 'restaurar', guardado: reanudar.mundo, semilla: reanudar.semilla });
+    const mec = mecanicaPorId(reanudar.mecanica);
+    await entrarAlJuego('Moderador · semilla ' + reanudar.semilla + (mec ? ' · rescate: ' + mec.nombre : ''));
+    $('controlesModerador').hidden = false;
+    instalarControles();
+    cartel('▶ Partida reanudada en la sala ' + codigo, 8000,
+      codigo === reanudar.codigo
+        ? 'Los jugadores se reconectan solos. Si alguien recargó la página, que entre con el mismo nombre.'
+        : 'El código cambió: pásales el nuevo y que entren con el mismo nombre para recuperar su nido.');
+    return;
+  }
+
   estado('Creando sala...');
   const codigo = await sala.crear();
   mostrarLobby(codigo, true);
@@ -210,6 +284,7 @@ async function crearSala(nombreModerador: string): Promise<void> {
   estado('Comparte el codigo. Empieza cuando todos aparezcan en la lista.');
 
   $('empezar').onclick = async () => {
+    borrarPartida();
     const semilla = codigoAleatorio();
     const mecanica = elegirMecanica(sala.jugadoresConNido());
     const nidos = sala.iniciar(semilla, mecanica);
@@ -222,6 +297,8 @@ async function crearSala(nombreModerador: string): Promise<void> {
     estado('Rueda: zoom. Arrastrar: mover la camara.');
   };
 
+  instalarControles();
+  function instalarControles(): void {
   $('btnPausa').onclick = () => {
     const p = !sala.pausado;
     sala.pausar(p);
@@ -232,12 +309,14 @@ async function crearSala(nombreModerador: string): Promise<void> {
   $('btnJugadores').onclick = () => { pintarPanel(); $('panelJugadores').hidden = false; };
   $('cerrarPanel').onclick = () => { $('panelJugadores').hidden = true; };
 
-  window.addEventListener('beforeunload', e => { if (sala.enCurso) e.preventDefault(); });
+  window.addEventListener('beforeunload', e => { if (sala.enCurso) { ordenar({ t: 'exportar' }); e.preventDefault(); } });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && sala.enCurso) {
+      ordenar({ t: 'exportar' });
       estado('Ojo: deja esta pestana visible; algunos navegadores frenan las pestanas ocultas.');
     }
   });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -355,8 +434,8 @@ async function unirse(nombreJugador: string, codigo: string): Promise<void> {
       '⛏ marca túneles · 🍯 lo juntan tus obreras · +🐜 y +⚔ crían hormigas · 🚩 manda a tus soldados contra el termitero más cercano. '
       + 'Ganan si destruyen todos los termiteros. ' + (m ? 'Rescate: ' + m.texto : ''));
   };
-  $('btnObrera').onclick = () => sala.enviar({ t: 'criar', casta: 'obrera' });
-  $('btnSoldado').onclick = () => sala.enviar({ t: 'criar', casta: 'soldado' });
+  $('btnObrera').onclick = () => { sala.enviar({ t: 'criar', casta: 'obrera' }); sonidos.cria(); };
+  $('btnSoldado').onclick = () => { sala.enviar({ t: 'criar', casta: 'soldado' }); sonidos.cria(); };
   $('btnIncursion').onclick = () => {
     const activa = !(miNido >= 0 && est.resumen.nidos[miNido]?.incursion);
     sala.enviar({ t: 'incursion', activa });
@@ -376,6 +455,23 @@ async function unirse(nombreJugador: string, codigo: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+
+$('btnSonido').textContent = sonidoActivo() ? '🔊' : '🔇';
+$('btnSonido').onclick = () => { $('btnSonido').textContent = alternarSonido() ? '🔊' : '🔇'; };
+
+const guardada = leerPartida();
+if (guardada) {
+  $('reanudar').hidden = false;
+  $('codGuardado').textContent = guardada.codigo;
+  $('fechaGuardado').textContent = new Date(guardada.fecha).toLocaleString('es-DO', { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' });
+  $('btnReanudar').onclick = () => {
+    $<HTMLButtonElement>('btnReanudar').disabled = true;
+    $('reanudar').hidden = true;
+    $('inicio').hidden = true;
+    crearSala(guardada.moderador, guardada).catch(e => estado('No se pudo reanudar: ' + (e as Error).message));
+  };
+  $('btnDescartar').onclick = () => { borrarPartida(); $('reanudar').hidden = true; };
+}
 
 $('crear').onclick = () => {
   $<HTMLButtonElement>('crear').disabled = true;

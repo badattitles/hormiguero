@@ -293,5 +293,24 @@ prueba('bolsa de mecanicas: no repite hasta vaciarse y respeta el minimo de juga
   assert.ok(solo.every(id => permitidas.includes(id)), 'salio una mecanica imposible para 1 jugador: ' + solo);
 });
 
+prueba('guardar y reanudar una partida (con capullo cargado)', () => {
+  const m = new Mundo(2, 'guardar', 1);
+  sinEnemigos(m);
+  m.marcar([indice(m.nidos[0].x + 4, m.nidos[0].y)], 0, true);
+  correr(m, 1500);
+  matarReina(m, 0);
+  correr(m, 600);
+  const g = JSON.parse(JSON.stringify(m.exportar()));
+  const r = Mundo.importar(g, 'guardar');
+  assert.deepEqual(r.celdas, m.celdas);
+  assert.equal(r.seres.length, m.seres.length);
+  assert.equal(r.tick, m.tick);
+  assert.deepEqual(r.nidos.map(n => [n.estado, n.comida, n.plazo]), m.nidos.map(n => [n.estado, n.comida, n.plazo]));
+  const cargado = m.seres.find(s => s.lleva);
+  if (cargado) assert.equal(r.seres.find(s => s.id === cargado.id)!.lleva?.id, cargado.lleva!.id, 'se perdio quien carga el capullo');
+  correr(r, 2000);
+  assert.throws(() => Mundo.importar({ version: 1 } as never, 'x'));
+});
+
 if (fallos) { console.log('\n' + fallos + ' prueba(s) fallaron'); process.exit(1); }
 console.log('\nTodas las pruebas pasaron.');

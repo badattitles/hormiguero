@@ -87,3 +87,6 @@ button.secundario { background: #4a3527; }
   #barraJugador button { padding: 5px 9px; font-size: .85rem; }
   #hud { font-size: .78rem; }
 }
+#hud button.mini { background: transparent; padding: 2px 6px; }
+#reanudar { border: 1px solid #6b4f3a; border-radius: 10px; padding: 10px; margin: 12px 0; }
+#reanudar button { margin-top: 6px; }

@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#1b1410">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Hormiguero">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="./iconos/icono.svg">
+<link rel="apple-touch-icon" href="./iconos/icono-180.png">
 <title>Hormiguero</title>
 <link rel="stylesheet" href="./src/estilos.css">
 </head>
@@ -16,6 +23,7 @@
   <span id="hudPing"></span>
   <span id="hudRecursos"></span>
   <span id="hudAlerta"></span>
+  <button id="btnSonido" type="button" class="mini" title="Sonido">🔊</button>
   <span id="controlesModerador" hidden>
     <button id="btnPausa" type="button">⏸ Pausar</button>
     <button id="btnJugadores" type="button">👥 Jugadores</button>
@@ -52,6 +60,12 @@
   <h1>Hormiguero</h1>
   <p class="tenue">Juego cooperativo de hormigas · versión de prueba</p>
 
+  <section id="reanudar" hidden>
+    <p>Hay una partida guardada de la sala <b id="codGuardado"></b> (<span id="fechaGuardado"></span>).</p>
+    <button id="btnReanudar" type="button">▶ Reanudar como moderador</button>
+    <button id="btnDescartar" type="button" class="secundario">Descartar</button>
+  </section>
+
   <section id="inicio">
     <input id="nombre" placeholder="Tu nombre" maxlength="16" autocomplete="nickname">
     <button id="unirse" type="button">Unirse a una sala</button>
@@ -70,7 +84,8 @@
   </section>
 
   <p id="estado"></p>
-  <p class="tenue pie"><a href="./prueba-red/">Prueba de red (Hito 1)</a></p>
+  <p class="tenue pie">En el teléfono: “Compartir → Agregar a inicio” (iPhone) o “Instalar app” (Android) para jugar a pantalla completa.<br>
+  <a href="./prueba-red/">Prueba de red</a></p>
 </main>
 
 <p id="girar">Gira el teléfono para ver el mapa más grande.</p>
