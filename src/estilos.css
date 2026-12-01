@@ -1,5 +1,6 @@
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; background: #1b1410; color: #f3e9dc; font-family: system-ui, sans-serif; overflow: hidden; }
 
 #juego { position: fixed; inset: 0; }
